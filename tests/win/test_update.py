@@ -27,6 +27,7 @@ function Invoke-RestMethod($Uri, [switch]$UseBasicParsing) {
 function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
     if ($env:OFFLINE) { throw 'no network' }
     if ($Uri -notmatch '/MeowD_reader/(?:c0ffee|main)/(.+)$') { throw "unexpected $Uri" }
+    Add-Content "$PSScriptRoot/requested" $Uri
     if ($Matches[1] -eq $env:FAILS) { throw "404 $Uri" }
     Copy-Item "$PSScriptRoot/remote/$($Matches[1])" $OutFile
 }
@@ -120,6 +121,21 @@ class Update(unittest.TestCase):
         self.assertIn("갱신됨: md_view.py", out)
         self.assertNotIn("BUILD RAN", out)
         self.assertEqual((self.app / "md_view.py").read_text(), "new engine")
+
+    def test_updates_itself(self):
+        new = (ROOT / "update.ps1").read_text(encoding="utf-8") + "# newer\n"
+        self.put("remote/update.ps1", new)
+        self.publish()
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.app / "update.ps1").read_bytes(), new.encode("utf-8"))
+
+    def test_downloads_everything_from_the_resolved_commit(self):
+        self.update()
+        urls = (self.dir / "requested").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(urls), len(NAMES) - 1)     # the math bundle is there already
+        for url in urls:
+            self.assertIn("/c0ffee/", url)
 
     def test_failed_build_is_retried_not_reported_as_up_to_date(self):
         self.put("remote/launcher.cs", "new launcher")
