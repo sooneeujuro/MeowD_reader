@@ -107,9 +107,12 @@ async function provoke(page) {
   await page.waitForTimeout(300);
 }
 
+// What an inline style may still say: a size, a colour, the alignment of text.
+const STYLE = /^(?:(?:text-align: (?:left|right|center|justify)|(?:width|height|max-width): (?:auto|0|[\d.]+(?:px|%|em|rem|pt|cm|mm|in|vw|vh))|(?:color|background-color): (?:[a-z]+|#[\da-f]+));(?: (?=.)|$))+$/;
+
 // What a hostile document left in the page (typeset formulas are the viewer's
 // own). The fixture has no task list, so no <input> may be left either.
-const leftovers = page => page.evaluate(() => {
+const leftovers = page => page.evaluate(style => {
   const active = 'script,style,link,meta,base,iframe,object,embed,form,button,textarea,select,svg,math,template,video,audio,marquee,noscript,title,x-unknown';
   const within = (el, sel) => Element.prototype.closest.call(el, sel);
   const fromDocument = __dom.all('main *, nav.toc *').filter(el => !within(el, 'mjx-container'));
@@ -118,7 +121,7 @@ const leftovers = page => page.evaluate(() => {
     for (const a of __dom.attributes(el)) {
       const address = a.value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
       if (/^on/i.test(a.name) || ['srcdoc', 'action', 'formaction'].includes(a.name)
-          || (a.name === 'style' && !/^text-align: \w+;$/.test(a.value))
+          || (a.name === 'style' && !new RegExp(style).test(a.value))
           || /^(javascript|vbscript|mdedit):/.test(address)
           || (/^data:/.test(address) && !(a.name === 'src' && /^data:image\//.test(address))))
         attributes.push(__dom.tag(el) + ' ' + a.name + '=' + a.value.slice(0, 40));
@@ -141,7 +144,7 @@ const leftovers = page => page.evaluate(() => {
     formulaLinks: __dom.all('main mjx-container a').length,
     toc: __dom.all('nav.toc a').length,
   };
-});
+}, STYLE.source);
 
 // A copy of the viewer (with marked next to it) after `change` has rewritten
 // its HTML. The policy of the copy names the inline script as it then is.
@@ -221,6 +224,8 @@ async function formatting(browser, tmp) {
       tags: ['h1', 'br', 'sub', 'sup', 'kbd', 'mark', 'span.note[title]', 'div[align=center]', 'details > summary',
         'table th', 'li input[type=checkbox][disabled]', 'pre code'].filter(sel => !count(sel)),
       images: [...body.querySelectorAll('img')].map(img => img.naturalWidth),
+      styled: [body.querySelector('img[style*=width]'), body.querySelector('span[style*=color]')].map(el => el
+        ? [el.getAttribute('style'), el.getBoundingClientRect().width, getComputedStyle(el).color, getComputedStyle(el).backgroundColor].join(' / ') : 'missing'),
       align: getComputedStyle(body.querySelector('td:last-child')).textAlign,
       code: [...body.querySelectorAll('code')].map(c => c.textContent.trim()),
       formulas: count('mjx-container'),
@@ -231,6 +236,19 @@ async function formatting(browser, tmp) {
   check('the file name is shown and the drop zone is gone', r.name === 'formatting.md' && r.dropZone === 0, [r.name, r.dropZone]);
   check('ordinary formatting tags survive', r.tags.length === 0, r.tags);
   check('an image inside the document loads', r.images[r.images.length - 1] === 24, r.images);
+  check('an inline style keeps the size of a picture and the colour of text', r.styled[0].startsWith('width: 60px; / 60 / ')
+    && r.styled[1].startsWith('color: red; background-color: #ffee00; / ') && r.styled[1].endsWith(' / rgb(255, 0, 0) / rgb(255, 238, 0)'), r.styled);
+  // a declaration of another kind, or with a value of another shape, is left out
+  const styles = await page.evaluate(() => ['WIDTH: 50% ; height:auto; max-width:30.5em', 'top:0;; Color : Red ;x:\';HEIGHT:3in',
+    'position:fixed;top:0;width:10px;background:url(javascript:alert(1))', 'TEXT-ALIGN:Center',
+    '', 'position:fixed', 'display:none', 'font-size:200px', 'float:right', 'width:60', 'width:-5px', 'width:1e9px', 'width:999999px',
+    'width:60px !important', 'width:calc(100% + 60px)', 'width:expression(alert(1))', 'width:60px /* x */', 'color:url(x)',
+    'color:var(--bg)', 'color:rgb(1,2,3)', 'color:#12', 'color:\u00a0red', 'c\\6f lor:red', 'color:r\\65 d',
+    'bac\u212aground-color:red', '-moz-binding:url(x)', 'background:url(javascript:alert(1))', 'background-image:url(x.png)', 'x:\'']
+    .map(value => cleanAttribute('div', 'style', value)));
+  check('an inline style keeps size, colour and alignment only', styles.slice(0, 4).join('|')
+    === 'width: 50%; height: auto; max-width: 30.5em;|color: red; height: 3in;|width: 10px;|text-align: center;'
+    && styles.length === 29 && styles.slice(4).every(kept => kept === null), styles);
   check('table alignment is kept', /right$/.test(r.align), r.align);  // align="right" computes to -webkit-right
   check('angle brackets in code stay text', r.code.join('|') === 'a < b && c > d|<p class="x">꺾쇠 &amp; 태그</p>', r.code);
   check('formulas with < and > are typeset', r.formulas === 3 && !r.rawMath, [r.formulas, r.rawMath]);
@@ -366,7 +384,7 @@ async function tasks(browser) {
 // and how it reads each address.
 async function shape(browser) {
   const { ctx, page } = await open(browser);
-  const r = await page.evaluate(() => {
+  const r = await page.evaluate(style => {
     if (typeof sanitize !== 'function') return { cases: 0, problems: ['the page has no sanitize()'] };
     const tags = ('a abbr b bdi bdo blockquote br caption center cite code col colgroup dd del details dfn div dl dt em '
       + 'figcaption figure font h1 h2 h3 h4 h5 h6 hr i img input ins kbd li mark ol p pre q rp rt ruby s samp small span '
@@ -380,7 +398,7 @@ async function shape(browser) {
       'onerror', 'onclick', 'onload', 'href', 'href', 'src', 'src', 'srcdoc', 'id', 'name', 'class', 'type', 'checked',
       'xlink:href', 'formaction', 'action', 'javascript:', 'JaVa\tScRiPt:', ' \u0001javascript:', 'data:text/html,',
       'data:image/png;base64,AAAA', 'vbscript:', 'mdedit:', 'http://e.invalid/', 'mdv-toc', 'MDV-x', 'checkbox', '__pwn(1)', 'x',
-      'text-align:right', 'position:fixed', 'url(x)'];
+      'text-align:right', 'width:60px', 'color:#f00', 'position:fixed', 'url(x)'];
     // a generator whose products stay exact in floating point (a bigger
     // multiplier loses digits and soon repeats itself)
     let seed = 20240607;
@@ -396,7 +414,7 @@ async function shape(browser) {
         if (!tags.includes(el.localName) || el.namespaceURI !== 'http://www.w3.org/1999/xhtml') why.push('element ' + el.localName);
         for (const a of el.attributes) {
           if (!attributes.includes(a.name)) why.push('attribute ' + a.name);
-          if (a.name === 'style' && !/^text-align: (left|right|center|justify);$/.test(a.value)) why.push('style ' + a.value);
+          if (a.name === 'style' && !new RegExp(style).test(a.value)) why.push('style ' + a.value);
           if ((a.name === 'id' || a.name === 'name') && /^mdv-/i.test(a.value)) why.push('an id of the viewer: ' + a.value);
         }
         if (el.localName === 'a' && el.hasAttribute('href') && /^(javascript|vbscript|data|mdedit):$/.test(el.protocol)) why.push('link to ' + el.href);
@@ -411,7 +429,7 @@ async function shape(browser) {
       }
     }
     return { cases, distinct: inputs.size, problems };
-  });
+  }, STYLE.source);
   check('the sanitizer keeps its output in shape for arbitrary input', r.cases === 4000 && r.distinct > 3800 && r.problems.length === 0, r);
   await ctx.close();
 }
