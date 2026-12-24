@@ -100,7 +100,7 @@ universal/md-viewer.html        설치 없는 1파일 뷰어 (+ marked.min.js)
 ## 라이선스 / 크레딧
 
 - 코드: [MIT](LICENSE)
-- 번들 라이브러리: [marked](https://github.com/markedjs/marked) (MIT) · [Pygments](https://pygments.org) (BSD) · [Python-Markdown](https://python-markdown.github.io) (BSD)
+- 번들 라이브러리: [marked](https://github.com/markedjs/marked) (MIT) · [MathJax](https://www.mathjax.org) (Apache-2.0, [`vendor/`](vendor/README.md)) · [Pygments](https://pygments.org) (BSD) · [Python-Markdown](https://python-markdown.github.io) (BSD)
 
 <div align="center">
 
