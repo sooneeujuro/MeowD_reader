@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-mHhlolwZj/SlHIuOGV2cZMGnBq/zUeqFeHwh9VFWWkE=' https://cdn.jsdelivr.net/npm/mathjax@3/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-i/dCGmYBctNnklZhf9fGlcXLHOSuvW3fIIy0PwRjZFk=' https://cdn.jsdelivr.net/npm/mathjax@3/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeowD reader</title>
 <style>
@@ -336,6 +336,9 @@ function render(text,name){
   document.body.classList.add('loaded');buildToc();window.scrollTo(0,0);
   // after the contents list was built: its entries are headings, formulas included
   if(shown&&hasMath&&window.MathJax&&MathJax.typesetPromise){
+    // forget the document shown before: its equation labels and numbers
+    // would clash with the same ones when a file is opened again
+    MathJax.typesetClear();MathJax.texReset();
     MathJax.typesetPromise([b,document.getElementById('mdv-toc')]).catch(function(){});}
 }
 function readFile(f){if(!f)return;const r=new FileReader();r.onload=e=>render(e.target.result,f.name);r.readAsText(f,'utf-8');}

@@ -449,6 +449,22 @@ async function math(browser, tmp) {
     r.formulas === 3 && r.code.join('|') === 'code $x_1$|longer $e_f$|never closed $i_j$'
     && r.text.includes('Type a ` and') && r.text.includes('then a ` again with') && !r.standIns, r);
 
+  // a file is opened again after it was edited: labels and numbers start afresh
+  const labels = path.join(tmp, 'labels.md');
+  fs.writeFileSync(labels, '# Labels\n\nEquation $$E_0 = mc^2 \\tag{1}\\label{eq:a}$$ and a reference $\\eqref{eq:a}$ to it.\n');
+  const opened = [];
+  for (let i = 0; i < 2; i++) {
+    await page.setInputFiles('input[type=file]', []);
+    await load(page, labels, 2);
+    opened.push(await page.evaluate(() => ({
+      formulas: document.querySelectorAll('main mjx-container').length,
+      errors: [...document.querySelectorAll('main [data-mjx-error]')].map(e => e.getAttribute('data-mjx-error')),
+      kept: [...MathJax.startup.document.math].length,
+    })));
+  }
+  check('a document with a labelled equation can be opened again',
+    opened.every(o => o.formulas === 2 && o.errors.length === 0 && o.kept === 2), opened);
+
   // whatever is typed: no stand-in is left, and what the stand-ins held comes back
   const fuzz = await page.evaluate(() => {
     const pieces = ['$', '$', '$$', '\\', '\\$', '`', '`', '``', '```', '~~~', '\n', '\n', '\n\n', ' ', ' ', '_', '^', 'x', '1', 'a_b', 'c^2',
