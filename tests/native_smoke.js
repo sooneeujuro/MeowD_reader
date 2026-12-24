@@ -21,8 +21,10 @@ const DRIVER = [
   'sys.path.insert(0, sys.argv[1])',
   'import md_view',
   'webbrowser.open = lambda *a, **k: True',
-  // lets a test look at the content security policy on its own
-  "if os.environ.get('MDV_SMOKE_NO_SANITIZER'): md_view._sanitize_html = lambda text: text",
+  // lets a test look at the content security policy on its own: math is put
+  // back as before, but nothing is filtered
+  "if os.environ.get('MDV_SMOKE_NO_SANITIZER'):",
+  '    md_view._sanitize_html = lambda text, restore=None: restore(text, False) if restore else text',
   'sys.exit(md_view.main(sys.argv[2:]))',
 ].join('\n');
 
@@ -275,6 +277,45 @@ async function extensions(browser, tmp) {
   await ctx.close();
 }
 
+// Math is typeset in running text and left as typed in code, addresses and attributes.
+async function math(browser, tmp) {
+  const { ctx, page, seen, url } = await open(browser, render(tmp, path.join(FIXTURES, 'math.md')));
+  await page.waitForFunction(() => document.querySelectorAll('mjx-container').length >= 6, null, { timeout: 20000 }).catch(() => {});
+  const r = await page.evaluate(() => {
+    const body = document.querySelector('.md-body');
+    return {
+      formulas: [body.querySelectorAll('mjx-container').length, document.querySelectorAll('.toc-col mjx-container').length],
+      code: [...body.querySelectorAll('code, pre')].filter(el => !el.querySelector('code')).map(el => {
+        const copy = el.cloneNode(true);
+        copy.querySelectorAll('.copy-btn').forEach(b => b.remove());  // the viewer's own button
+        return copy.textContent.trim();
+      }),
+      href: body.querySelector('a[href^="http"]').getAttribute('href'),
+      title: body.querySelector('span[title]').title,
+      text: body.innerText,
+      ids: [...body.querySelectorAll('h2')].map(h => h.id),
+      standIns: /[A-Z]{16}[CDM][a-j]*Z/.test(document.documentElement.outerHTML),
+    };
+  });
+  check('formulas in text and in a heading are typeset', r.formulas.join() === '5,1', r.formulas);
+  check('dollars in code stay as typed',
+    r.code.join('|') === '$c_d$|$e_f$ ` 백틱|$g_h$|```\n$i_j$\n```|indented $m_n$ code\ncost=\\$5|$o_p$', r.code);
+  check('dollars in an address and in an attribute stay as typed',
+    r.href === 'http://example.invalid/?a=$b_c$' && r.title === '$j_k$', [r.href, r.title]);
+  check('amounts of money and escaped dollars are plain text',
+    r.text.includes('file_name costs $3 and other_file costs $4 today') && r.text.includes('price $5 and x_1 then $6')
+    && /\$5 에서 [^$]* 까지/.test(r.text), r.text.slice(-400));
+  check('text that looks like a placeholder is untouched and no stand-in is left',
+    r.text.includes('MJSTASHM0END 는 그대로 둔다') && !r.standIns, r.standIns);
+  check('a heading with math has a readable id', r.ids[r.ids.length - 1] === '둘째-제목-수식-x_i2', r.ids);
+  await page.click('.md-body a:text-is("수식이 든 제목으로")');
+  await page.waitForTimeout(900);
+  const y = await page.evaluate(() => window.scrollY).catch(() => -1);
+  check('and a link in the document reaches it', (await inViewer(page)) && y > 0, y);
+  check('no script errors on the math page', seen.errors.length === 0, seen.errors);
+  await ctx.close();
+}
+
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mdv-smoke-'));
   const browser = await chromium.launch();
@@ -284,6 +325,7 @@ async function extensions(browser, tmp) {
     await hostile(browser, tmp);
     await formatting(browser, tmp);
     await extensions(browser, tmp);
+    await math(browser, tmp);
   } finally {
     await browser.close();
     fs.rmSync(tmp, { recursive: true, force: true });

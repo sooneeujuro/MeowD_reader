@@ -84,6 +84,98 @@ def test_square_brackets_that_are_not_task_markers_are_left_alone():
     assert "<li>item with [x] inside</li>" in body
 
 
+# --- math ---------------------------------------------------------------------------
+
+def text_of(body):
+    return html.unescape(re.sub(r"<[^>]+>", "", body))
+
+
+def test_math_is_typeset_in_text_but_left_alone_in_code():
+    _, body, _ = render(
+        "Inline $a_b$ and display\n\n$$\\frac{a_1}{b_2}$$\n\n"
+        "`$c_d$` and ``$e_f$ ` tick``\n\n"
+        "```\n$g_h$\n```\n\n"
+        "````\n```\n$i_j$\n```\n````\n\n"
+        "~~~\n$k_l$\n~~~\n\n"
+        "para\n\n    indented $m_n$ code\n\n"
+        "<pre>$o_p$</pre>\n\n<kbd>$q_r$</kbd>\n")
+    text = text_of(body)
+    assert r"Inline \(a_b\) and display" in text and r"\[\frac{a_1}{b_2}\]" in text
+    for code in ("$c_d$", "$e_f$ ` tick", "$g_h$", "$i_j$", "$k_l$", "indented $m_n$ code",
+                 "$o_p$", "$q_r$"):
+        assert code in text, code
+    assert text.count("\\(") == 1 and text.count("\\[") == 1
+
+
+def test_math_in_addresses_and_attributes_is_left_as_typed():
+    _, body, _ = render(
+        '[x](http://example.invalid/?a=$b_c$) ![plot of $d_e$](f.png "g $h_i$")\n\n'
+        '<span title="$j_k$">l</span>\n')
+    assert 'href="http://example.invalid/?a=$b_c$"' in body
+    assert 'alt="plot of $d_e$"' in body and 'title="g $h_i$"' in body
+    assert '<span title="$j_k$">l</span>' in body
+    assert "\\(" not in body
+
+
+def test_dollar_amounts_and_escaped_dollars_are_not_math():
+    _, body, _ = render(
+        "file_name costs $3 and other_file costs $4 today\n\n"
+        "price \\$5 and x_1 then \\$6\n\n"
+        "from $5 to $x_1$ at most\n\n"
+        "spaced $ a_b $ and trailing $c_d$5\n")
+    assert "<p>file_name costs $3 and other_file costs $4 today</p>" in body
+    assert "<p>price $5 and x_1 then $6</p>" in body
+    assert r"<p>from $5 to \(x_1\) at most</p>" in body  # the amount does not use up the formula's dollar
+    assert "<p>spaced $ a_b $ and trailing $c_d$5</p>" in body
+
+
+def test_an_escaped_dollar_stays_escaped_in_code():
+    _, body, _ = render("`echo \\$HOME`\n\n    cost=\\$5\n\n<pre>\\$x_1 and \\$y_2</pre>\n")
+    text = text_of(body)
+    assert "echo \\$HOME" in text and "cost=\\$5" in text and "\\$x_1 and \\$y_2" in text
+
+
+def test_text_that_looks_like_a_placeholder_is_not_replaced():
+    page, body, _ = render("$x_1$ and the literal MJSTASHM0END and MJSTASHC0END stay\n")
+    assert r"<p>\(x_1\) and the literal MJSTASHM0END and MJSTASHC0END stay</p>" in body
+
+
+def test_a_heading_with_math_gets_a_readable_anchor():
+    _, body, toc = render("## 둘째 제목 수식 $x_i^2$\n\n## Energy $E_0$\n")
+    assert heading_ids(body) == ["둘째-제목-수식-x_i2", "energy-e_0"]
+    assert r'<a href="#energy-e_0">Energy \(E_0\)</a>' in toc
+
+
+def test_inequalities_inside_one_formula_are_kept():
+    _, body, _ = render("$a_1 < b_2 > c_3$, $x_1 <sub>i</sub>$ and $1.38 \\times [10](#block-5-0)^{-6}$\n")
+    assert r"\(a_1 &lt; b_2 &gt; c_3\)" in body
+    assert r"\(x_1 i\)" in body                  # a tag inside math is still stripped
+    assert r"\(1.38 \times 10^{-6}\)" in body    # and a cross-reference link reduced to its text
+
+
+def test_protect_math_loses_and_invents_nothing():
+    text = "a $x_1$ b `$c_d$` e \\$5\n\n$$y^2$$\n"
+    masked, stash = md_view._protect_math(text)
+    assert "$x_1$" not in masked and "`$c_d$`" in masked and "$$" not in masked
+    assert stash.math == [("$$y^2$$", r"\[y^2\]"), ("$x_1$", r"\(x_1\)")]
+    assert stash.resolve(masked, False) == "a \\(x_1\\) b `$c_d$` e $5\n\n\\[y^2\\]\n"
+    # whatever the input, putting back what was typed gives the input again
+    pieces = ["$", "$$", "\\", "\\$", "`", "``", "```", "~~~", "\n", "\n\n", " ", "_", "^", "x", "1",
+              "a_b", "<pre>", "</pre>", "    ", "#", "%", "[t](u)", "<b>"]
+    rng = random.Random(4)
+    for _ in range(3000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 30)))
+        masked, stash = md_view._protect_math(text)
+        assert stash.resolve(masked, True) == text, text
+
+
+def test_no_stand_in_for_math_is_left_in_a_page():
+    page, body, toc = render((FIXTURES / "math.md").read_text(encoding="utf-8"))
+    assert not re.search(r"[A-Z]{16}[CDM][a-j]*Z", page)
+    assert "MJSTASHM0END 는 그대로 둔다" in body
+    assert body.count("\\(") == 4 and body.count("\\[") == 1 and toc.count("\\(") == 1
+
+
 # --- what a document may bring along ---------------------------------------------
 
 # Everything the sanitizer writes has one of these shapes; text between the
@@ -208,7 +300,7 @@ def test_angle_brackets_in_code_math_and_prose_stay_text():
     assert_harmless(body)
     assert "<code>a &lt; b &amp;&amp; c &gt; d</code>" in body
     assert "<code>&lt;script&gt;x&lt;/script&gt;</code>" in body
-    text = html.unescape(re.sub(r"<[^>]+>", "", body))  # the code blocks are highlighted
+    text = text_of(body)  # the code blocks are highlighted
     assert "indented <b>code</b>" in text and '<div onclick="x">&amp;</div>' in text
     assert r"\(a_1 &lt; b_2\)" in body and r"\(c_3 &gt; d_4\)" in body
     assert "prose 1 &lt; 2 and 3 &gt; 2, R&amp;D, &lt;b&gt;." in body
@@ -230,7 +322,7 @@ def test_the_hostile_fixture_comes_out_harmless():
     assert_harmless(body)
     assert_harmless(toc)
     # text that only looks like markup is still there to read
-    text = html.unescape(re.sub(r"<[^>]+>", "", body))
+    text = text_of(body)
     assert "<img src=missing-w.png onerror=__pwn('inline-code')>" in text
     assert "<img src=missing-x.png onerror=__pwn('entities')>" in text
     assert "<script>__pwn('code-block')</script>" in text
