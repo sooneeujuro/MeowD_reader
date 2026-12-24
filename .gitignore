@@ -12,11 +12,18 @@ build/
 # python
 __pycache__/
 *.pyc
+.pytest_cache/
 
 # scratch / temp
 _*.html
 _*.log
 _probe.*
+
+# reading notes, translation caches and API keys kept next to the viewer:
+# they hold text of the documents read, or secrets — never commit
+vocab.json
+ko_cache/
+*key*.txt
 
 # OS
 .DS_Store
