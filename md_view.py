@@ -351,9 +351,9 @@ def _clean_attribute(tag: str, name: str, value: str):
 
 
 class _Sanitizer(HTMLParser):
-    def __init__(self, restore=None) -> None:
+    def __init__(self, math=None) -> None:
         super().__init__(convert_charrefs=True)
-        self.restore = restore      # puts math back: _MathStash.resolve
+        self.math = math            # a _MathStash: puts the math back
         self.out: list[str] = []
         self.open: list[str] = []   # allowed elements not closed yet
         self.skipping = ""          # dropped element we are inside of
@@ -382,8 +382,8 @@ class _Sanitizer(HTMLParser):
             return
         parts = [tag]
         for name, value in seen.items():
-            if self.restore:        # an attribute holds what was typed
-                value = self.restore(value, True)
+            if self.math:           # an attribute holds what was typed
+                value = self.math.resolve(value, True)
             kept = _clean_attribute(tag, name, value)
             if kept is not None:
                 parts.append(f'{name}="{html.escape(kept, quote=True)}"')
@@ -412,9 +412,12 @@ class _Sanitizer(HTMLParser):
     def handle_data(self, data):
         if self.skipping:
             return
-        if self.restore:
-            data = self.restore(data, not _VERBATIM_TAGS.isdisjoint(self.open))
-        self.out.append(html.escape(data, quote=False))
+        if self.math is None:
+            self.out.append(html.escape(data, quote=False))
+        elif _VERBATIM_TAGS.isdisjoint(self.open):
+            self.out.append(self.math.markup(data))
+        else:
+            self.out.append(html.escape(self.math.resolve(data, True), quote=False))
 
     def result(self) -> str:
         while self.open:            # the body cannot leave its container
@@ -422,20 +425,20 @@ class _Sanitizer(HTMLParser):
         return "".join(self.out)
 
 
-def _sanitize_html(html_text: str, restore=None) -> str:
+def _sanitize_html(html_text: str, math=None) -> str:
     """Rebuild rendered HTML from the allowlist above.
 
-    ``restore`` (see :meth:`_MathStash.resolve`) puts the math back that was
-    lifted out before Markdown ran. That happens here because only here is it
-    known where a piece of text ended up: in running text it becomes a formula
-    for MathJax, in code and in attribute values it stays as it was typed.
+    ``math`` (a :class:`_MathStash`) puts the math back that was lifted out
+    before Markdown ran. That happens here because only here is it known
+    where a piece of text ended up: in running text it becomes a formula for
+    MathJax, in code and in attribute values it stays as it was typed.
     """
-    parser = _Sanitizer(restore)
+    parser = _Sanitizer(math)
     try:
         parser.feed(html_text)
         parser.close()
     except Exception:  # a parser failure must not open a hole
-        return html.escape(restore(html_text, True) if restore else html_text)
+        return html.escape(math.resolve(html_text, True) if math else html_text)
     return parser.result()
 
 
@@ -559,6 +562,22 @@ class _MathStash:
             return self.math[index][0 if as_written else 1]
 
         return self._token.sub(put, text)
+
+    def markup(self, text: str) -> str:
+        """``text`` as HTML for running text.
+
+        Like ``resolve(text, False)``, escaped, but an escaped dollar gets an
+        element of its own: MathJax looks for delimiters within one run of
+        text, so two escaped dollars in a row are not a ``$$`` delimiter.
+        """
+        out, last = [], 0
+        for m in self._token.finditer(text):
+            out.append(html.escape(text[last:m.start()], quote=False))
+            out.append("<span>$</span>" if m.group(1) == "D" else
+                       html.escape(self.resolve(m.group(0), False), quote=False))
+            last = m.end()
+        out.append(html.escape(text[last:], quote=False))
+        return "".join(out)
 
     def unmask_code(self, text: str) -> str:
         """Put the masked code back and leave the other tokens in place."""
@@ -688,8 +707,8 @@ def render_html(md_text: str, title: str, base_href: str, edit_href: str) -> str
             pass
         body = md.convert(protected)
         body = _apply_task_lists(body)
-        body = _sanitize_html(body, stash.resolve)
-        toc_html = _sanitize_html(getattr(md, "toc", "") or "", stash.resolve)
+        body = _sanitize_html(body, stash)
+        toc_html = _sanitize_html(getattr(md, "toc", "") or "", stash)
         has_toc = bool(getattr(md, "toc_tokens", []))
         math_block = _math_block(bool(stash.math), nonce)
     else:

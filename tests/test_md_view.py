@@ -124,9 +124,19 @@ def test_dollar_amounts_and_escaped_dollars_are_not_math():
         "from $5 to $x_1$ at most\n\n"
         "spaced $ a_b $ and trailing $c_d$5\n")
     assert "<p>file_name costs $3 and other_file costs $4 today</p>" in body
-    assert "<p>price $5 and x_1 then $6</p>" in body
+    assert "price $5 and x_1 then $6" in text_of(body).splitlines()
     assert r"<p>from $5 to \(x_1\) at most</p>" in body  # the amount does not use up the formula's dollar
     assert "<p>spaced $ a_b $ and trailing $c_d$5</p>" in body
+
+
+def test_escaped_dollars_cannot_pair_up_as_a_delimiter():
+    # MathJax reads "$$ .. $$" in one run of text as a display formula, so every
+    # escaped dollar has to sit in an element of its own
+    _, body, toc = render("## Use \\$\\$ like this\n\nWrite \\$\\$ before and \\$\\$ after, as in $a_b$.\n")
+    assert "$$" not in body and "$$" not in toc
+    assert r"Write $$ before and $$ after, as in \(a_b\)." in text_of(body).splitlines()
+    assert heading_ids(body) == ["use--like-this"] and "Use $$ like this" in text_of(toc)
+    assert_harmless(body)
 
 
 def test_an_escaped_dollar_stays_escaped_in_code():

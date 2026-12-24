@@ -24,7 +24,7 @@ const DRIVER = [
   // lets a test look at the content security policy on its own: math is put
   // back as before, but nothing is filtered
   "if os.environ.get('MDV_SMOKE_NO_SANITIZER'):",
-  '    md_view._sanitize_html = lambda text, restore=None: restore(text, False) if restore else text',
+  "    md_view._sanitize_html = lambda text, math=None: getattr(math, 'resolve', math)(text, False) if math else text",
   'sys.exit(md_view.main(sys.argv[2:]))',
 ].join('\n');
 
@@ -304,7 +304,7 @@ async function math(browser, tmp) {
     r.href === 'http://example.invalid/?a=$b_c$' && r.title === '$j_k$', [r.href, r.title]);
   check('amounts of money and escaped dollars are plain text',
     r.text.includes('file_name costs $3 and other_file costs $4 today') && r.text.includes('price $5 and x_1 then $6')
-    && /\$5 에서 [^$]* 까지/.test(r.text), r.text.slice(-400));
+    && /\$5 에서 [^$]* 까지/.test(r.text) && r.text.includes('디스플레이 수식은 $$ 로 열고 $$ 로 닫는다.'), r.text.slice(-400));
   check('text that looks like a placeholder is untouched and no stand-in is left',
     r.text.includes('MJSTASHM0END 는 그대로 둔다') && !r.standIns, r.standIns);
   check('a heading with math has a readable id', r.ids[r.ids.length - 1] === '둘째-제목-수식-x_i2', r.ids);
