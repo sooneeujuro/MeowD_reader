@@ -11,8 +11,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def ignored(name):
     try:
-        run = subprocess.run(["git", "check-ignore", "-q", "--no-index", name],
-                             cwd=ROOT, capture_output=True)
+        # without the personal ignore file of whoever runs this
+        run = subprocess.run(["git", "-c", "core.excludesFile=", "check-ignore", "-q",
+                              "--no-index", name], cwd=ROOT, capture_output=True)
     except FileNotFoundError:
         pytest.skip("git not found")
     if run.returncode not in (0, 1):
