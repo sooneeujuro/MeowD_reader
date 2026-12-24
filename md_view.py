@@ -27,6 +27,7 @@ import hashlib
 import html
 import sys
 import tempfile
+import unicodedata
 import webbrowser
 from pathlib import Path
 from urllib.parse import quote
@@ -209,14 +210,17 @@ SCRIPT = """
   if(ov) ov.onclick=function(){ov.style.display='none';};
   // In-page anchor links (TOC sidebar, [x](#section)). Because the page sets
   // <base href> for relative images, a bare "#id" would otherwise resolve
-  // against the source folder and navigate to its directory listing. Intercept
-  // and scroll within the document instead.
+  // against the source folder and navigate to its directory listing. Never
+  // follow such a link natively, even when it points at nothing: scroll
+  // within the document instead.
   document.querySelectorAll('a[href^="#"]').forEach(function(a){
     a.addEventListener('click',function(e){
-      var raw=a.getAttribute('href').slice(1); if(!raw) return;
+      e.preventDefault();
+      var raw=a.getAttribute('href').slice(1);
+      if(!raw){ window.scrollTo({top:0,behavior:'smooth'}); return; }
       var id; try{id=decodeURIComponent(raw);}catch(_){id=raw;}
       var el=document.getElementById(id)||document.getElementById(raw)||document.getElementsByName(id)[0];
-      if(el){e.preventDefault(); el.scrollIntoView({behavior:'smooth',block:'start'});}
+      if(el) el.scrollIntoView({behavior:'smooth',block:'start'});
     });
   });
 })();
@@ -232,6 +236,43 @@ def _apply_task_lists(body: str) -> str:
         checked = " checked" if m.group(1).lower() == "x" else ""
         return f'<li class="task"><input type="checkbox" disabled{checked}> '
     return _TASK_RE.sub(repl, body)
+
+
+# --- heading anchors ----------------------------------------------------------
+def _slug(text: str) -> str:
+    """Anchor for a heading, built the way GitHub builds it.
+
+    Lower-case the text, drop everything that is not a letter, mark, digit,
+    underscore, hyphen or space, then turn each space into a hyphen. Letters
+    of every script are kept, so ``## 둘째 제목`` is reachable as
+    ``#둘째-제목`` (python-markdown's default slugify drops non-ASCII text and
+    leaves ``_1``).
+    """
+    kept = []
+    for ch in text.strip().lower():
+        cat = unicodedata.category(ch)
+        if ch in "- " or cat[0] in "LMN" or cat == "Pc":
+            kept.append(ch)
+    return "".join(kept).replace(" ", "-")
+
+
+def _make_slugify():
+    """Slugify callback for the ``toc`` extension (one per document).
+
+    Repeated headings get ``-1``, ``-2`` ... appended, again like GitHub.
+    """
+    seen: dict[str, int] = {}
+
+    def slugify(value: str, separator: str = "-") -> str:
+        base = _slug(value) or "section"
+        slug = base
+        while slug in seen:
+            seen[base] += 1
+            slug = f"{base}-{seen[base]}"
+        seen[slug] = 0
+        return slug
+
+    return slugify
 
 
 # --- LaTeX math protection (so Markdown doesn't mangle $...$ before MathJax) -
@@ -370,7 +411,8 @@ def render_html(md_text: str, title: str, base_href: str, edit_href: str) -> str
         md = markdown.Markdown(
             extensions=["fenced_code", "tables", "toc", "sane_lists",
                         "attr_list", "footnotes"],
-            extension_configs={"codehilite": {}},
+            extension_configs={"codehilite": {},
+                               "toc": {"slugify": _make_slugify()}},
             output_format="html5",
         )
         try:
