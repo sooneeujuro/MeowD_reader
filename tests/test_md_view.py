@@ -253,8 +253,8 @@ def test_the_edit_link_names_the_file_by_the_path_it_was_opened_with(tmp_path, m
     drive = tmp_path / "drive"
     try:
         drive.symlink_to(tmp_path / "share", target_is_directory=True)
-    except (OSError, NotImplementedError):        # no symlinks on this system
-        return
+    except (OSError, NotImplementedError):
+        pytest.skip("no symbolic links on this system")
     href = md_view._edit_href(drive / "메모 1.md")
     assert unquote(href) == f"mdedit:{drive / '메모 1.md'}"
     monkeypatch.chdir(tmp_path)
@@ -615,16 +615,16 @@ def test_cleaning_up_follows_no_links_and_survives_a_missing_folder(tmp_path, mo
     os.utime(target, (stale, stale))
     try:
         (out / "0123456789ab.html").symlink_to(target)
-    except (OSError, NotImplementedError):        # no symlinks on this system
-        return
+    except (OSError, NotImplementedError):
+        pytest.skip("no symbolic links on this system")
     md_view._remove_old_pages()
     assert target.read_text(encoding="utf-8") == "someone else's file"
     assert (out / "0123456789ab.html").is_symlink()
 
 
 def test_the_folder_of_rendered_pages_is_private(tmp_path, monkeypatch):
-    if os.name != "posix":                        # Windows has a temp folder per user
-        return
+    if os.name != "posix":
+        pytest.skip("Windows has a temp folder per user")
     monkeypatch.setattr(md_view.tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(md_view.webbrowser, "open", lambda *a, **k: True)
     src = tmp_path / "a.md"
