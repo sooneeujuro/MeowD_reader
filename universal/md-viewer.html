@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-22ad5Hrh1ijQhDWTlgXQITN+/vc4ZogQU8dGMN8LVrY=' https://cdn.jsdelivr.net/npm/mathjax@3/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-HsKO5NIklEO27cZl+ikvSE+Mi36wBcfJijwRxchB/h8=' https://cdn.jsdelivr.net/npm/mathjax@3/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeowD reader</title>
 <style>
@@ -115,14 +115,26 @@ function toggleTheme(){const c=root.getAttribute('data-theme');
 function toggleToc(){document.body.classList.toggle('toc-hidden');}
 document.getElementById('mdv-toc-btn').addEventListener('click',toggleToc);
 document.getElementById('mdv-theme-btn').addEventListener('click',toggleTheme);
-function slug(s,i){return 'h'+i;}
+// Anchor for a heading, built the way GitHub builds it: lower case, without
+// anything that is not a letter, mark, digit, underscore, hyphen or space,
+// and with each space turned into a hyphen. "## 둘째 제목" is "#둘째-제목".
+function slug(text){return text.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu,'').replace(/ /g,'-');}
+let headingIds=Object.create(null); // ids given to the headings of the document being shown
+// A repeated heading gets -1, -2 ... appended, again like GitHub.
+function headingId(text){
+  let base=slug(text)||'section';
+  if(base.indexOf('mdv-')===0)base='section-'+base; // the viewer's own ids
+  let id=base;
+  while(id in headingIds){headingIds[base]++;id=base+'-'+headingIds[base];}
+  headingIds[id]=0;return id;
+}
 function buildToc(){
   const body=document.getElementById('mdv-body'),toc=document.getElementById('mdv-toc');
   const hs=body.querySelectorAll('h1,h2,h3');toc.textContent='';
   if(hs.length<2){document.body.classList.add('no-toc');return;}
   document.body.classList.remove('no-toc');
   const t=document.createElement('div');t.className='t';t.textContent='목차';toc.appendChild(t);
-  hs.forEach((h,i)=>{h.id=slug(h.textContent,i);
+  hs.forEach(h=>{
     const a=document.createElement('a');if(h.tagName==='H3')a.className='lv3';
     a.setAttribute('href','#'+h.id);a.textContent=h.textContent;toc.appendChild(a);});
 }
@@ -149,6 +161,7 @@ const NUMBER_ATTRS=words('width height colspan rowspan span start value size bor
 const ALIGN_VALUES=words('left right center justify top middle bottom baseline');
 // text in these is shown as it was typed; math is not typeset there
 const VERBATIM_TAGS=words('pre code kbd samp tt');
+const HEADINGS=words('h1 h2 h3 h4 h5 h6');
 const XHTML='http://www.w3.org/1999/xhtml';
 // Browsers skip control characters and spaces in front of a URL and tabs and
 // line breaks anywhere in it, so " java\tscript:" is javascript:.
@@ -182,7 +195,8 @@ function reader(proto,name){const d=Object.getOwnPropertyDescriptor(proto,name);
   return d&&d.get?node=>d.get.call(node):node=>node[name];}
 const childrenOf=reader(Node.prototype,'childNodes'),typeOf=reader(Node.prototype,'nodeType'),
   tagOf=reader(Element.prototype,'localName'),spaceOf=reader(Element.prototype,'namespaceURI'),
-  attributesOf=reader(Element.prototype,'attributes'),dataOf=reader(CharacterData.prototype,'data');
+  attributesOf=reader(Element.prototype,'attributes'),dataOf=reader(CharacterData.prototype,'data'),
+  textOf=reader(Node.prototype,'textContent');
 // Text of the document. `math` (see mathStash) puts back the math that was
 // lifted out before Markdown ran: in code it turns back into what was typed,
 // elsewhere it becomes the form MathJax typesets. An escaped dollar gets an
@@ -212,6 +226,8 @@ function copyAllowed(from,to,math,verbatim){
       to.appendChild(el);continue;}
     for(const name in seen){const kept=cleanAttribute(tag,name,seen[name]);
       if(kept!==null)el.setAttribute(name,kept);}
+    if(tag in HEADINGS&&!el.hasAttribute('id')) // named after what was typed, math included
+      el.setAttribute('id',headingId(math?math.resolve(textOf(node),true):textOf(node)));
     to.appendChild(el);copyAllowed(node,el,math,verbatim||tag in VERBATIM_TAGS);
     if(tag==='li'){ // marked gives a task item its checkbox but no class to style it by
       let first=el.firstChild;
@@ -223,6 +239,7 @@ function sanitize(html,math){
   const t=document.createElement('template'),out=document.createDocumentFragment();
   t.innerHTML=html;
   t.content.normalize(); // should a parser hand long text over in pieces: a stand-in must stay whole
+  headingIds=Object.create(null);
   copyAllowed(t.content,out,math,false);return out;
 }
 
@@ -306,9 +323,11 @@ function render(text,name){
   }
   b.textContent='';
   if(shown)b.appendChild(shown);else b.textContent=text;
-  if(shown&&hasMath&&window.MathJax&&MathJax.typesetPromise){MathJax.typesetPromise([b]).catch(function(){});}
   document.getElementById('mdv-fname').textContent=name||'';
   document.body.classList.add('loaded');buildToc();window.scrollTo(0,0);
+  // after the contents list was built: its entries are headings, formulas included
+  if(shown&&hasMath&&window.MathJax&&MathJax.typesetPromise){
+    MathJax.typesetPromise([b,document.getElementById('mdv-toc')]).catch(function(){});}
 }
 function readFile(f){if(!f)return;const r=new FileReader();r.onload=e=>render(e.target.result,f.name);r.readAsText(f,'utf-8');}
 document.getElementById('mdv-file').addEventListener('change',e=>readFile(e.target.files[0]));

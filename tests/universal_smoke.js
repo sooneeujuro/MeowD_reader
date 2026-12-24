@@ -253,6 +253,60 @@ async function formatting(browser, tmp) {
   await ctx.close();
 }
 
+// Headings can be reached by the links a document has to them.
+async function anchors(browser, tmp) {
+  const { ctx, page, seen, url } = await open(browser, { online: true });
+  await load(page, path.join(FIXTURES, 'sample.md'));
+  const ids = await page.evaluate(() => [...document.querySelectorAll('main h1, main h2, main h3')].map(h => h.id));
+  check('headings carry readable ids', ids.join(' ') === '한글-제목-하나 둘째-제목 english-heading 셋째-h3-제목', ids);
+
+  // Click a link of the document; report whether the viewer page survived and how far it scrolled.
+  async function follow(selector) {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.click(selector);
+    await page.waitForTimeout(600);
+    const r = { stayed: await inViewer(page), y: await page.evaluate(() => window.scrollY).catch(() => -1) };
+    if (!r.stayed) { await page.goto(url); await page.waitForTimeout(300); }
+    return r;
+  }
+  const link = text => 'main a:text-is("' + text + '")';
+  let r = await follow(link('한글 앵커로 이동'));
+  check('a Korean #anchor scrolls inside the document', r.stayed && r.y > 0, r);
+  r = await follow(link('영문 앵커'));
+  check('an English #anchor scrolls inside the document', r.stayed && r.y > 0, r);
+  r = await follow(link('없는 앵커'));
+  check('an #anchor without a target does not leave the document', r.stayed && r.y === 0, r);
+  r = await follow('nav.toc a >> nth=2');
+  check('the contents list scrolls to its heading', r.stayed && r.y > 0, r);
+  const shown = await shownHeading(page);
+  check('the document is still shown after following its links', shown === '한글 제목 하나', shown);
+
+  // repeated headings, headings without letters, headings with math, with an id
+  // of their own, or with one that belongs to the viewer (named after its text instead)
+  const more = path.join(tmp, 'headings.md');
+  // (the link comes first: it has to be in view without scrolling to it)
+  fs.writeFileSync(more, '[수식 제목으로](#energy-e_0)\n\n# 가\n\n# 가\n\n# A\n\n# A\n\n# 가-1\n\n# 🚀\n\n# 🎉\n\n'
+    + 'filler\n\n'.repeat(30) + '## Energy $E_0$\n\n## Use \\$\\$ like this\n\n'
+    + '<h2 id="own-id">Own</h2>\n\n<h2 id="mdv-toc">Taken</h2>\n\n# mdv-toc\n\n#### 넷째 수준\n\n' + 'filler\n\n'.repeat(30));
+  await load(page, more, 2);
+  r = await page.evaluate(() => ({
+    ids: [...document.querySelectorAll('main h1, main h2, main h4')].map(h => h.id),
+    chrome: [document.querySelectorAll('#mdv-toc').length, document.getElementById('mdv-toc').localName],
+    toc: [...document.querySelectorAll('nav.toc a')].map(a => a.getAttribute('href')),
+    tocFormulas: document.querySelectorAll('nav.toc mjx-container').length,
+    tocText: document.querySelector('nav.toc').innerText,
+  }));
+  check('repeated and empty headings stay unique, ids of the viewer are not given away',
+    r.ids.join(' ') === '가 가-1 a a-1 가-1-1 section section-1 energy-e_0 use--like-this own-id taken section-mdv-toc 넷째-수준'
+    && r.chrome.join() === '1,nav', r);
+  check('the contents list links to those ids', r.toc.slice(0, 3).join(' ') === '#가 #가-1 #a' && r.toc.includes('#energy-e_0') && r.toc.includes('#own-id'), r.toc);
+  check('a formula in a heading is typeset in the contents list too', r.tocFormulas === 1 && !/\\\(|xi2|E0/.test(r.tocText), [r.tocFormulas, r.tocText.slice(0, 200)]);
+  r = await follow(link('수식 제목으로'));
+  check('a heading with math is reached by the anchor GitHub would give it', r.stayed && r.y > 0, r);
+  check('no script errors while following links', seen.errors.length === 0, seen.errors);
+  await ctx.close();
+}
+
 // Task list items are checkboxes without a list bullet, also when blank lines
 // separate the items.
 async function tasks(browser) {
@@ -428,6 +482,7 @@ async function fileName(browser, tmp) {
   try {
     await hostile(browser, tmp);
     await formatting(browser, tmp);
+    await anchors(browser, tmp);
     await tasks(browser);
     await shape(browser);
     await math(browser, tmp);
