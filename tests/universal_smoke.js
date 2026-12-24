@@ -308,6 +308,83 @@ async function shape(browser) {
   await ctx.close();
 }
 
+// Math is typeset in running text and left as typed in code, addresses and attributes.
+async function math(browser, tmp) {
+  const { ctx, page, seen } = await open(browser, { online: true });
+  await load(page, path.join(FIXTURES, 'math.md'), 5);
+  const read = () => page.evaluate(() => {
+    const body = document.querySelector('main');
+    const link = body.querySelector('a[href^="http"]'), span = body.querySelector('span[title]');
+    return {
+      formulas: body.querySelectorAll('mjx-container').length,
+      code: [...body.querySelectorAll('code, pre')].filter(el => !el.querySelector('code')).map(el => el.textContent.trim()),
+      href: link && link.getAttribute('href'),
+      title: span && span.title,
+      text: body.innerText,
+      standIns: /[A-Z]{16}[CDM][a-j]*Z/.test(body.outerHTML + document.querySelector('nav.toc').outerHTML),
+    };
+  });
+  let r = await read();
+  check('formulas in text and in a heading are typeset', r.formulas === 5, r.formulas);
+  check('dollars in code stay as typed',
+    r.code.join('|') === '$c_d$|$e_f$ ` 백틱|$g_h$|```\n$i_j$\n```|indented $m_n$ code\ncost=\\$5|$o_p$', r.code);
+  check('dollars in an address and in an attribute stay as typed',
+    r.href === 'http://example.invalid/?a=$b_c$' && r.title === '$j_k$', [r.href, r.title]);
+  check('amounts of money and escaped dollars are plain text',
+    r.text.includes('file_name costs $3 and other_file costs $4 today') && r.text.includes('price $5 and x_1 then $6')
+    && /\$5 에서 [^$]* 까지/.test(r.text) && r.text.includes('디스플레이 수식은 $$ 로 열고 $$ 로 닫는다.'), r.text.slice(-400));
+  check('text that looks like a placeholder is untouched and no stand-in is left',
+    r.text.includes('MJSTASHM0END 는 그대로 둔다') && !r.standIns, r.standIns);
+
+  // fenced blocks as the Markdown parser reads them: a lone backtick on either
+  // side is not a code span around the block, a longer fence closes a block,
+  // and a block that is never closed runs to the end
+  const fences = path.join(tmp, 'fences.md');
+  fs.writeFileSync(fences, 'Type a ` and $a_b$ like this:\n```\ncode $x_1$\n```\nthen a ` again with $c_d$.\n\n'
+    + '````\nlonger $e_f$\n`````\n\nafter $g_h$\n\n~~~\nnever closed $i_j$\n');
+  await load(page, fences, 3);
+  r = await read();
+  check('fenced blocks are told from text the way the parser does it',
+    r.formulas === 3 && r.code.join('|') === 'code $x_1$|longer $e_f$|never closed $i_j$'
+    && r.text.includes('Type a ` and') && r.text.includes('then a ` again with') && !r.standIns, r);
+
+  // whatever is typed: no stand-in is left, and what the stand-ins held comes back
+  const fuzz = await page.evaluate(() => {
+    const pieces = ['$', '$', '$$', '\\', '\\$', '`', '`', '``', '```', '~~~', '\n', '\n', '\n\n', ' ', ' ', '_', '^', 'x', '1', 'a_b', 'c^2',
+      '$a_b$', '$$x^2$$', '<pre>', '</pre>', '<code>', '</code>', '<span title="', '">', '</span>', '<a href="', '</a>', '    ', '# ', '%',
+      '[t](u)', '[t](', ')', '<b>', '</b>', '< ', ' >', '5', '\\frac', 'word', '\n```\n', '\n~~~\n', '\n````\n', '- ', '> ', '|', '*',
+      '&lt;', '<!--', '-->', '\\(', '\\)', '@e.invalid'];
+    let seed = 20240607;
+    const random = n => { seed = seed * 48271 % 2147483647; return seed % n; };
+    const problems = [], inputs = new Set();
+    let cases = 0, formulas = 0;
+    for (; cases < 3000 && problems.length < 5; cases++) {
+      let text = '';
+      for (let n = 1 + random(28); n > 0; n--) text += pieces[random(pieces.length)];
+      inputs.add(text);
+      try {
+        const pm = protectMath(text), holder = document.createElement('div');
+        holder.appendChild(sanitize(marked.parse(pm.text), pm.stash));
+        formulas += pm.stash.math.length;
+        const why = [];
+        if (pm.stash.resolve(pm.text, true) !== text) why.push('the text typed does not come back');
+        if (holder.innerHTML.includes(pm.stash.token('M', 0).slice(0, 16))) why.push('a stand-in is left');
+        const typeset = pm.stash.math.map(m => m[1]).filter(form => !text.includes(form));
+        for (const el of holder.querySelectorAll('pre, code, kbd, samp, tt'))
+          if (typeset.some(form => el.textContent.includes(form))) why.push('math was put into code');
+        for (const el of holder.querySelectorAll('*')) for (const a of el.attributes)
+          if (typeset.some(form => a.value.includes(form))) why.push('math was put into the attribute ' + a.name);
+        if (why.length) problems.push([text, why]);
+      } catch (e) { problems.push([text, String(e)]); }
+    }
+    return { cases, distinct: inputs.size, formulas, problems };
+  });
+  check('for arbitrary text no stand-in is left and code keeps what was typed',
+    fuzz.cases === 3000 && fuzz.distinct > 2800 && fuzz.formulas > 500 && fuzz.problems.length === 0, fuzz);
+  check('no script errors on the math pages', seen.errors.length === 0, seen.errors);
+  await ctx.close();
+}
+
 // The name of the opened file is text too.
 async function fileName(browser, tmp) {
   const name = "<img src=missing-fn.png onerror=__pwn('file-name')>.md";
@@ -331,6 +408,7 @@ async function fileName(browser, tmp) {
     await hostile(browser, tmp);
     await formatting(browser, tmp);
     await shape(browser);
+    await math(browser, tmp);
     await fileName(browser, tmp);
   } finally {
     await browser.close();

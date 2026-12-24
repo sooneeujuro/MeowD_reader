@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-9UKTlBk2j2yp1eyDFYEbWZgWbP0c8M6wSejzuJzXx2I=' https://cdn.jsdelivr.net/npm/mathjax@3/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-tt4agmZc09v8dtqCZMXfLfhZedKg+2bzOp590vLCUBY=' https://cdn.jsdelivr.net/npm/mathjax@3/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeowD reader</title>
 <style>
@@ -105,7 +105,7 @@ window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['$$','$$'],['\\[',
   // choosing only show their content
   macros:{mmlToken:['\\mdvToken',1],mdvToken:['{#2}',2,''],href:['{#2}',2],class:['{#2}',2],
     cssId:['{#2}',2],style:['{#2}',2],bbox:['{#2}',2,'']}},
-  options:{skipHtmlTags:['script','noscript','style','textarea','pre','code']},svg:{fontCache:'global'}};
+  options:{skipHtmlTags:['script','noscript','style','textarea','pre','code','kbd','samp','tt']},svg:{fontCache:'global'}};
 const root=document.documentElement;
 try{const t=localStorage.getItem('meowd-theme');if(t)root.setAttribute('data-theme',t);}catch(e){}
 function toggleTheme(){const c=root.getAttribute('data-theme');
@@ -147,6 +147,8 @@ const IMAGE_SCHEMES=words('http https file');
 const TEXT_ATTRS=words('class title lang alt abbr datetime');
 const NUMBER_ATTRS=words('width height colspan rowspan span start value size border cellpadding cellspacing');
 const ALIGN_VALUES=words('left right center justify top middle bottom baseline');
+// text in these is shown as it was typed; math is not typeset there
+const VERBATIM_TAGS=words('pre code kbd samp tt');
 const XHTML='http://www.w3.org/1999/xhtml';
 // Browsers skip control characters and spaces in front of a URL and tabs and
 // line breaks anywhere in it, so " java\tscript:" is javascript:.
@@ -181,16 +183,28 @@ function reader(proto,name){const d=Object.getOwnPropertyDescriptor(proto,name);
 const childrenOf=reader(Node.prototype,'childNodes'),typeOf=reader(Node.prototype,'nodeType'),
   tagOf=reader(Element.prototype,'localName'),spaceOf=reader(Element.prototype,'namespaceURI'),
   attributesOf=reader(Element.prototype,'attributes'),dataOf=reader(CharacterData.prototype,'data');
-function copyAllowed(from,to){
+// Text of the document. `math` (see mathStash) puts back the math that was
+// lifted out before Markdown ran: in code it turns back into what was typed,
+// elsewhere it becomes the form MathJax typesets. An escaped dollar gets an
+// element of its own, because MathJax looks for delimiters within one run of
+// text and two escaped dollars in a row must not be a "$$".
+function copyText(text,to,math,verbatim){
+  if(!math||verbatim){to.appendChild(document.createTextNode(math?math.resolve(text,true):text));return;}
+  text.split(math.token('D')).forEach((piece,i)=>{
+    if(i){const dollar=document.createElement('span');dollar.textContent='$';to.appendChild(dollar);}
+    if(piece)to.appendChild(document.createTextNode(math.resolve(piece,false)));});
+}
+function copyAllowed(from,to,math,verbatim){
   const list=childrenOf(from);
   for(let i=0;i<list.length;i++){const node=list[i],type=typeOf(node);
-    if(type===3){to.appendChild(document.createTextNode(dataOf(node)));continue;}
+    if(type===3){copyText(dataOf(node),to,math,verbatim);continue;}
     if(type!==1)continue; // comments and the like
     const tag=tagOf(node);
     if(spaceOf(node)!==XHTML||tag in DROP_TAGS)continue;
-    if(!(tag in SAFE_TAGS)){copyAllowed(node,to);continue;} // unknown tag: its text stays
+    if(!(tag in SAFE_TAGS)){copyAllowed(node,to,math,verbatim);continue;} // unknown tag: its text stays
     const el=document.createElement(tag),attrs=attributesOf(node),seen=Object.create(null);
-    for(let j=0;j<attrs.length;j++)seen[attrs[j].name]=attrs[j].value;
+    for(let j=0;j<attrs.length;j++) // an attribute holds what was typed
+      seen[attrs[j].name]=math?math.resolve(attrs[j].value,true):attrs[j].value;
     if(tag==='input'){ // only the checkbox of a task list item
       if((seen.type||'').toLowerCase()!=='checkbox')continue;
       el.setAttribute('type','checkbox');el.setAttribute('disabled','');
@@ -198,35 +212,97 @@ function copyAllowed(from,to){
       to.appendChild(el);continue;}
     for(const name in seen){const kept=cleanAttribute(tag,name,seen[name]);
       if(kept!==null)el.setAttribute(name,kept);}
-    to.appendChild(el);copyAllowed(node,el);
+    to.appendChild(el);copyAllowed(node,el,math,verbatim||tag in VERBATIM_TAGS);
   }
 }
-function sanitize(html){
+function sanitize(html,math){
   const t=document.createElement('template'),out=document.createDocumentFragment();
-  t.innerHTML=html;copyAllowed(t.content,out);return out;
+  t.innerHTML=html;
+  t.content.normalize(); // should a parser hand long text over in pieces: a stand-in must stay whole
+  copyAllowed(t.content,out,math,false);return out;
 }
 
-function cleanMathLinks(s){return s.replace(/\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/<[^>]+>/g,'');}
+// --- math: $..$ and $$..$$ are lifted out before Markdown can mangle them ---
+// Corpus markdown sometimes has links or tags inside math (they crash TeX), so
+// those are stripped, and a span only counts as math when it looks like math.
+function cleanMathLinks(s){return s.replace(/\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/<\/?[a-zA-Z][^>]*>/g,'');} // a tag, not "a < b > c"
 function looksMath(s){return s.indexOf('\\')>=0||s.indexOf('^')>=0||s.indexOf('_')>=0;}
-function finalizeMath(s){return s.replace(/(^|[^\\])#/g,'$1\\#').replace(/(^|[^\\])%/g,'$1\\%').trim();}
-function protectMath(t){var codes=[],maths=[];
-  t=t.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`/g,function(m){codes.push(m);return 'MJSTASHC'+(codes.length-1)+'END';});
-  t=t.replace(/\$\$([\s\S]+?)\$\$/g,function(whole,m){var c=cleanMathLinks(m);if(!looksMath(c))return whole;maths.push('\\['+finalizeMath(c)+'\\]');return 'MJSTASHM'+(maths.length-1)+'END';});
-  t=t.replace(/\$([^\$\n]+?)\$/g,function(whole,m){var c=cleanMathLinks(m);if(!looksMath(c))return whole;maths.push('\\('+finalizeMath(c)+'\\)');return 'MJSTASHM'+(maths.length-1)+'END';});
-  t=t.replace(/MJSTASHC(\d+)END/g,function(_,i){return codes[+i];});
-  return {t:t,maths:maths};}
-function restoreMath(h,maths){if(!maths.length)return h;
-  return h.replace(/MJSTASHM(\d+)END/g,function(_,i){return maths[+i].replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');});}
+function finalizeMath(s){return s.replace(/\\?[#%]/g,m=>m.length===2?m:'\\'+m).trim();}
+// The math lifted out of one document and the tokens standing in for it. A
+// token is a run of letters, so that Markdown leaves it in one piece, behind a
+// random prefix that does not occur in the document, so that no text of the
+// document can be taken for one.
+function mathStash(text){
+  let prefix;
+  do{prefix='';for(let i=0;i<16;i++)prefix+=String.fromCharCode(65+Math.floor(Math.random()*26));}
+  while(text.indexOf(prefix)>=0);
+  const anyToken=new RegExp(prefix+'([CDM])([a-j]*)Z','g'),codeToken=new RegExp(prefix+'(C)([a-j]*)Z','g');
+  const stash={code:[],math:[], // code as written; math as [written, for MathJax]
+    // stand-in for code ("C"), an escaped dollar ("D") or math ("M")
+    token:(kind,index)=>prefix+kind+String(index||0).replace(/[0-9]/g,d=>'abcdefghij'[d])+'Z',
+    // Put back what the tokens in `text` stand for: the characters of the
+    // source (for code and attribute values), or math in the \(..\) form that
+    // MathJax typesets and an escaped dollar as a plain "$".
+    resolve:(text,asWritten,codeOnly)=>text.replace(codeOnly?codeToken:anyToken,(whole,kind,digits)=>{
+      const index=+digits.replace(/[a-j]/g,c=>c.charCodeAt(0)-97);
+      if(kind==='D')return asWritten?'\\$':'$';
+      return kind==='C'?stash.code[index]:stash.math[index][asWritten?0:1];})};
+  return stash;
+}
+// Where the run of backticks starts that closes a code span opened with
+// `length` backticks, or -1: a span does not reach past its paragraph.
+function closingBackticks(text,from,length){
+  const runs=/`+|\n[ \t]*\n/g;runs.lastIndex=from;
+  for(let m;(m=runs.exec(text));){if(m[0][0]!=='`')return -1;if(m[0].length===length)return m.index;}
+  return -1;
+}
+function protectMath(text){
+  const stash=mathStash(text);
+  const mask=code=>{stash.code.push(code);return stash.token('C',stash.code.length-1);};
+  // Code is masked first, so that a "$" inside it is left alone. A fenced
+  // block is read the way marked reads it: at most three spaces in, three or
+  // more backticks (and none in the rest of that line) or tildes, up to a
+  // fence at least as long or else to the end of the text.
+  const fence=/^ {0,3}(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n|$)(?:|[\s\S]*?(?:\n|(?![\s\S])))(?: {0,3}\1[~`]* *$|(?![\s\S]))/gm;
+  // Between fenced blocks (each ends the paragraph before it): a code span
+  // with any number of backticks, and "\$", a dollar sign and not a delimiter.
+  const spans=part=>{
+    const special=/\\[\s\S]|`+/g;let out='',last=0;
+    for(let m;(m=special.exec(part));){
+      let end=special.lastIndex,put;
+      if(m[0][0]==='\\'){if(m[0][1]!=='$')continue;put=stash.token('D');}
+      else{const close=closingBackticks(part,end,m[0].length);if(close<0)continue;
+        end=close+m[0].length;put=mask(part.slice(m.index,end));}
+      out+=part.slice(last,m.index)+put;last=special.lastIndex=end;
+    }
+    return out+part.slice(last);};
+  let masked='',last=0;
+  for(let m;(m=fence.exec(text));){masked+=spans(text.slice(last,m.index))+mask(m[0]);last=fence.lastIndex;}
+  masked+=spans(text.slice(last));
+  const take=(whole,inner,open,close)=>{
+    const tex=cleanMathLinks(stash.resolve(inner,true));
+    if(!looksMath(tex))return whole;
+    stash.math.push([stash.resolve(whole,true),open+finalizeMath(tex)+close]);
+    return stash.token('M',stash.math.length-1);};
+  masked=masked.replace(/\$\$([\s\S]+?)\$\$/g,(whole,inner)=>take(whole,inner,'\\[','\\]'));
+  // Inline math has no space just inside the dollars and no digit right after
+  // the closing one, as in Pandoc: "$x_1$" is math, "$3 for a_b and $4" is not.
+  masked=masked.replace(/\$(?!\s)([^$\n]*?[^\s$])\$(?!\d)/g,(whole,inner)=>take(whole,inner,'\\(','\\)'));
+  // Code goes back before Markdown runs. A token that still ends up in code
+  // (an indented block, raw <pre>) or in an attribute is put right by sanitize().
+  return {text:stash.resolve(masked,true,true),stash:stash};
+}
 function render(text,name){
-  var b=document.getElementById('mdv-body'),shown=null,pm={maths:[]};
+  var b=document.getElementById('mdv-body'),shown=null,hasMath=false;
+  text=text.replace(/\r\n?/g,'\n');
   if(window.marked&&typeof marked.parse==='function'){
     try{marked.setOptions({gfm:true,breaks:false});
-      pm=protectMath(text);shown=sanitize(restoreMath(marked.parse(pm.t),pm.maths));
+      const pm=protectMath(text);shown=sanitize(marked.parse(pm.text),pm.stash);hasMath=pm.stash.math.length>0;
     }catch(e){shown=null;} // whatever went wrong, the text itself is still shown
   }
   b.textContent='';
   if(shown)b.appendChild(shown);else b.textContent=text;
-  if(shown&&pm.maths.length&&window.MathJax&&MathJax.typesetPromise){MathJax.typesetPromise([b]).catch(function(){});}
+  if(shown&&hasMath&&window.MathJax&&MathJax.typesetPromise){MathJax.typesetPromise([b]).catch(function(){});}
   document.getElementById('mdv-fname').textContent=name||'';
   document.body.classList.add('loaded');buildToc();window.scrollTo(0,0);
 }
