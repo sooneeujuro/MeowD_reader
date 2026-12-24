@@ -25,13 +25,27 @@ echo "✓ python3: $PY"
 
 # 2) 렌더 라이브러리
 echo "▶ 라이브러리 설치 (markdown, pygments)…"
-"$PY" -m pip install --user --quiet markdown pygments || \
-  echo "  (pip 실패 — 수동: pip3 install --user markdown pygments)"
+# Homebrew 등 "externally managed" Python 은 --user 설치를 거부하므로(PEP 668),
+# 그때는 전용 가상환경을 만들어 그 python 으로 뷰어를 실행한다.
+VENV="$HOME/Library/Application Support/MeowD reader/venv"
+if "$PY" -c 'import markdown, pygments' 2>/dev/null; then
+  echo "✓ 이미 설치됨"
+elif "$PY" -m pip install --user --quiet markdown pygments 2>/dev/null; then
+  echo "✓ 설치됨 (--user)"
+elif "$PY" -m venv --clear "$VENV" && "$VENV/bin/python" -m pip install --quiet markdown pygments; then
+  PY="$VENV/bin/python"
+  echo "✓ 전용 가상환경에 설치됨: $VENV"
+else
+  echo "  (라이브러리 설치 실패 — 인터넷 연결을 확인하고 다시 실행하세요. 그 전까지는 서식 없이 원문만 표시됩니다.)"
+fi
 
 # 3) AppleScript 앱 생성 (.md 열기 + mdedit: 프로토콜)
 APP="$HOME/Applications/MeowD reader.app"
 mkdir -p "$HOME/Applications"
-TMP="$(mktemp -t meowd).applescript"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/meowd.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+TMP="$TMP_DIR/meowd.applescript"
+# mdedit: 링크는 아무 웹페이지나 열 수 있으므로, 실제로 있는 .md 파일의 절대 경로만 open 에 넘긴다.
 cat > "$TMP" <<APPLESCRIPT
 on run
     display notification "MeowD reader 준비됨 — .md 더블클릭으로 여세요." with title "MeowD reader"
@@ -43,13 +57,12 @@ on open theFiles
     end repeat
 end open
 on open location this_URL
-    set thePath to do shell script quoted form of "$PY" & " -c " & quoted form of "import sys,urllib.parse;print(urllib.parse.unquote(sys.argv[1].split(':',1)[1]))" & " " & quoted form of this_URL
+    set thePath to do shell script quoted form of "$PY" & " -c " & quoted form of "import os,sys,urllib.parse;p=urllib.parse.unquote(sys.argv[1].split(':',1)[1]);ok=p[:1]=='/' and all(ord(c)>31 and ord(c)!=127 for c in p) and p.lower().endswith(('.md','.markdown')) and os.path.isfile(p);print(p) if ok else sys.exit('편집할 수 있는 .md 파일 경로가 아닙니다.')" & " " & quoted form of this_URL
     do shell script "open -t " & quoted form of thePath
 end open location
 APPLESCRIPT
 rm -rf "$APP"
 osacompile -o "$APP" "$TMP"
-rm -f "$TMP"
 
 # 4) Info.plist: .md 문서 타입 + mdedit URL 스킴 + 번들 ID
 PLIST="$APP/Contents/Info.plist"

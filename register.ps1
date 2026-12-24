@@ -1,4 +1,4 @@
-<#
+﻿<#
   Registers md_view.exe as an Explorer "Open with" handler for .md files.
 
   - Per-user only (HKCU); NO admin rights needed; fully reversible (unregister.ps1).
@@ -58,12 +58,16 @@ if (Test-Path $EditExe) {
 # 4) Clean up the broken state from the earlier .py attempt.
 #    a) the stale ProgID that pointed at a bare script
 Remove-Item -Path 'HKCU:\Software\Classes\Applications\md_view.py' -Recurse -Force -ErrorAction SilentlyContinue
-#    b) the protected UserChoice default (may be ACL-locked; ignore if so)
-try {
-    Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice' -Force -ErrorAction Stop
-    Write-Host "[i] 깨진 .md 기본값(UserChoice) 제거됨." -ForegroundColor DarkGray
-} catch {
-    Write-Host "[i] UserChoice는 보호되어 자동 삭제 불가 — 아래 안내대로 한 번만 직접 지정하면 됩니다." -ForegroundColor DarkGray
+#    b) the UserChoice default, but only while it still names that ProgID; any
+#       other value is the user's own pick and stays (may be ACL-locked; ignore if so)
+$choice = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice'
+if ((Get-ItemProperty -Path $choice -Name ProgId -ErrorAction SilentlyContinue).ProgId -eq 'Applications\md_view.py') {
+    try {
+        Remove-Item -Path $choice -Force -ErrorAction Stop
+        Write-Host "[i] 깨진 .md 기본값(UserChoice) 제거됨." -ForegroundColor DarkGray
+    } catch {
+        Write-Host "[i] UserChoice는 보호되어 자동 삭제 불가 — 아래 안내대로 한 번만 직접 지정하면 됩니다." -ForegroundColor DarkGray
+    }
 }
 
 # 5) Nudge Explorer to reload associations.
