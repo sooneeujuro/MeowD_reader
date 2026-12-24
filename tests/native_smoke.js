@@ -17,10 +17,12 @@ const ROOT = path.resolve(__dirname, '..');
 const FIXTURES = path.join(__dirname, 'fixtures');
 const PYTHON = process.env.PYTHON || 'python3';
 const DRIVER = [
-  'import sys, webbrowser',
+  'import os, sys, webbrowser',
   'sys.path.insert(0, sys.argv[1])',
   'import md_view',
   'webbrowser.open = lambda *a, **k: True',
+  // lets a test look at the content security policy on its own
+  "if os.environ.get('MDV_SMOKE_NO_SANITIZER'): md_view._sanitize_html = lambda text: text",
   'sys.exit(md_view.main(sys.argv[2:]))',
 ].join('\n');
 
@@ -31,8 +33,8 @@ function check(name, ok, detail) {
 }
 
 // Render one markdown file; returns the path of the HTML the viewer wrote.
-function render(tmp, mdFile) {
-  const env = Object.assign({}, process.env, { TMPDIR: tmp, TEMP: tmp, TMP: tmp, PYTHONDONTWRITEBYTECODE: '1' });
+function render(tmp, mdFile, extraEnv) {
+  const env = Object.assign({}, process.env, { TMPDIR: tmp, TEMP: tmp, TMP: tmp, PYTHONDONTWRITEBYTECODE: '1' }, extraEnv);
   const out = path.join(tmp, 'md-viewer');
   fs.rmSync(out, { recursive: true, force: true });
   const r = spawnSync(PYTHON, ['-c', DRIVER, ROOT, mdFile], { env, encoding: 'utf8' });
@@ -47,8 +49,12 @@ function render(tmp, mdFile) {
 
 async function open(browser, htmlFile) {
   const ctx = await browser.newContext({ viewport: { width: 1100, height: 500 } });
-  const seen = { requests: [], errors: [] };
+  const seen = { requests: [], errors: [], fired: new Set(), blocked: [] };
   await ctx.route(/^https?:/, route => { seen.requests.push(route.request().url()); route.abort(); });
+  // tests/fixtures/hostile.md calls __pwn('name') from everything that should not run
+  await ctx.exposeBinding('__pwn', (source, name) => { seen.fired.add(String(name)); });
+  await ctx.exposeBinding('__blocked', (source, directive) => { seen.blocked.push(directive); });
+  await ctx.addInitScript(() => document.addEventListener('securitypolicyviolation', e => window.__blocked(e.violatedDirective)));
   const page = await ctx.newPage();
   page.on('pageerror', e => seen.errors.push(String(e)));
   const url = 'file://' + htmlFile;
@@ -107,12 +113,161 @@ async function tasks(browser, tmp) {
   await ctx.close();
 }
 
+// Send pointer, focus and load events to everything the document contributed,
+// then click its links and controls one at a time (a later navigation would
+// cancel one that is still pending).
+async function provoke(page) {
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll('.md-body *'))
+      for (const type of ['mouseover', 'pointerover', 'focus', 'toggle', 'error', 'load'])
+        el.dispatchEvent(new Event(type, { bubbles: true }));
+  });
+  const clickable = '.md-body a, .md-body button, .md-body summary, .md-body div, .md-body h3, .md-body x-unknown';
+  const count = await page.evaluate(sel => document.querySelectorAll(sel).length, clickable);
+  for (let i = 0; i < count; i++) {
+    await page.evaluate(([sel, i]) => {
+      const el = document.querySelectorAll(sel)[i];
+      if (el) el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    }, [clickable, i]).catch(() => {});
+    await page.waitForTimeout(30);
+  }
+  await page.waitForTimeout(300);
+}
+
+// What a hostile document left in the page. Typeset formulas, the copy buttons
+// and the zoom cursor on images are the viewer's own additions.
+const leftovers = page => page.evaluate(() => {
+  const active = 'script,style,link,meta,base,iframe,object,embed,form,button,textarea,select,svg,math,template,video,audio,marquee,noscript,title,x-unknown';
+  const fromDocument = [...document.querySelectorAll('.md-body *, .toc-col *')].filter(el => !el.closest('mjx-container') && !el.matches('button.copy-btn'));
+  const attributes = [];
+  for (const el of fromDocument) {
+    for (const a of el.attributes) {
+      const address = a.value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
+      if (/^on/i.test(a.name) || ['srcdoc', 'action', 'formaction'].includes(a.name)
+          || (a.name === 'style' && !/^text-align: \w+;$/.test(a.value) && !(el.localName === 'img' && a.value === 'cursor: zoom-in;'))
+          || /^(javascript|vbscript|mdedit):/.test(address)
+          || (/^data:/.test(address) && !(a.name === 'src' && /^data:image\//.test(address))))
+        attributes.push(el.localName + ' ' + a.name + '=' + a.value.slice(0, 40));
+    }
+  }
+  const body = document.querySelector('.md-body');
+  const entity = [...body.querySelectorAll('p[title]')].map(p => p.title);
+  return {
+    elements: [...new Set(fromDocument.filter(el => el.matches(active)).map(el => el.localName))],
+    attributes,
+    text: body.innerText,
+    entityTitle: entity,
+    toolbars: document.querySelectorAll('.toolbar').length,
+    bodies: document.querySelectorAll('main').length,
+    outside: [...document.body.children].filter(el => !el.matches('.toolbar, .layout, #mdv-zoom, script')).map(el => el.localName),
+    zoom: [...document.querySelectorAll('[id="mdv-zoom"]')].map(el => el.className),
+    fileColour: getComputedStyle(document.querySelector('.tb-file')).color,
+    boxPosition: document.getElementById('styled-box') ? getComputedStyle(document.getElementById('styled-box')).position : 'missing',
+    formulas: document.querySelectorAll('.md-body mjx-container').length,
+    formulaLinks: document.querySelectorAll('.md-body mjx-container a').length,
+  };
+});
+
+async function hostile(browser, tmp) {
+  const fixture = path.join(FIXTURES, 'hostile.md');
+  const settle = page => page.waitForFunction(() => document.querySelector('mjx-container'), null, { timeout: 20000 }).catch(() => {});
+
+  // the page as the viewer writes it
+  const htmlFile = render(tmp, fixture);
+  let { ctx, page, seen } = await open(browser, htmlFile);
+  await settle(page);
+  await provoke(page);
+  const r = await leftovers(page);
+  check('nothing in a hostile document runs', seen.fired.size === 0, [...seen.fired].sort());
+  check('no active element of it is left', r.elements.length === 0, r.elements);
+  check('no event handler, style or script address of it is left', r.attributes.length === 0, r.attributes);
+  check('text that only looks like markup is still shown',
+    r.text.includes("<img src=missing-w.png onerror=__pwn('inline-code')>")
+    && r.text.includes("<img src=missing-x.png onerror=__pwn('entities')>")
+    && r.text.includes("<script>__pwn('code-block')</script>")
+    && r.entityTitle.includes("<img src=missing-y.png onerror=__pwn('entity-attribute')>"), [r.text.slice(0, 900), r.entityTitle]);
+  check('the document stays inside its own part of the page',
+    r.toolbars === 1 && r.bodies === 1 && r.outside.length === 0 && r.zoom.join() === 'zoom-overlay', r);
+  check('it cannot restyle the viewer', r.fileColour !== 'rgb(1, 2, 3)' && r.boxPosition === 'static', [r.fileColour, r.boxPosition]);
+  check('formulas are typeset, without links of the author\'s choosing', r.formulas >= 1 && r.formulaLinks === 0, [r.formulas, r.formulaLinks]);
+  check('no script errors on the hostile page', seen.errors.length === 0, seen.errors);
+  check('no network requests from the hostile page', seen.requests.length === 0, seen.requests);
+  await ctx.close();
+
+  // each of the two defences also holds without the other
+  const noPolicy = path.join(path.dirname(htmlFile), 'without-policy.html');
+  fs.writeFileSync(noPolicy, fs.readFileSync(htmlFile, 'utf8').replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, ''));
+  ({ ctx, page, seen } = await open(browser, noPolicy));
+  await settle(page);
+  await provoke(page);
+  check('the sanitizer alone stops it (policy removed)', seen.fired.size === 0, [...seen.fired].sort());
+  await ctx.close();
+
+  ({ ctx, page, seen } = await open(browser, render(tmp, fixture, { MDV_SMOKE_NO_SANITIZER: '1' })));
+  await page.waitForTimeout(1500);
+  await provoke(page);
+  check('the policy alone stops it (sanitizer bypassed)', seen.fired.size === 0 && seen.blocked.length > 0,
+    { fired: [...seen.fired].sort(), blocked: seen.blocked.length });
+  await ctx.close();
+}
+
+// Ordinary formatting, and the viewer's own controls, under the sanitizer and the policy.
+async function formatting(browser, tmp) {
+  const { ctx, page, seen } = await open(browser, render(tmp, path.join(FIXTURES, 'formatting.md')));
+  await page.waitForFunction(() => document.querySelectorAll('mjx-container').length === 3, null, { timeout: 20000 }).catch(() => {});
+  let r = await page.evaluate(() => {
+    const body = document.querySelector('.md-body');
+    const count = sel => body.querySelectorAll(sel).length;
+    return {
+      tags: ['br', 'sub', 'sup', 'kbd', 'mark', 'span.note[title]', 'div[align=center]', 'details > summary',
+        'table th', 'sup > a.footnote-ref', '.footnote li', 'li.task input', '.codehilite pre code span'].filter(sel => !count(sel)),
+      images: [...body.querySelectorAll('img')].map(img => img.naturalWidth),
+      align: getComputedStyle(body.querySelector('td:last-child')).textAlign,
+      code: [...body.querySelectorAll('code')].map(c => c.textContent.trim()),
+      formulas: count('mjx-container'),
+      rawMath: /\\[(\[]/.test(body.innerText),
+      detailsOpen: body.querySelector('details').open,
+    };
+  });
+  check('ordinary formatting tags survive', r.tags.length === 0, r.tags);
+  check('an image next to the file and one inside the document both load', r.images.join() === '48,24', r.images);
+  check('table alignment is kept', r.align === 'right', r.align);
+  check('angle brackets in code stay text', r.code.join('|') === 'a < b && c > d|<p class="x">꺾쇠 &amp; 태그</p>', r.code);
+  check('formulas with < and > are typeset', r.formulas === 3 && !r.rawMath, [r.formulas, r.rawMath]);
+
+  // the toolbar and the page's own scripts still work
+  await page.click('.md-body summary');
+  await page.click('.tb-btn >> nth=2');
+  await page.click('.tb-btn >> nth=0');
+  await page.click('.md-body img >> nth=0');
+  r = await page.evaluate(() => ({
+    detailsOpen: document.querySelector('.md-body details').open,
+    theme: document.documentElement.getAttribute('data-theme'),
+    tocHidden: document.body.classList.contains('toc-hidden'),
+    zoom: getComputedStyle(document.getElementById('mdv-zoom')).display,
+    copyButtons: document.querySelectorAll('.md-body pre .copy-btn').length,
+  }));
+  check('details open, the theme and contents buttons work, images zoom, code has a copy button',
+    r.detailsOpen && /^(dark|light)$/.test(r.theme) && r.tocHidden && r.zoom === 'flex' && r.copyButtons === 1, r);
+  await page.click('#mdv-zoom');
+  await page.click('.tb-btn >> nth=1');
+  await page.waitForTimeout(1800);
+  const toast = await page.evaluate(() => { const t = document.getElementById('mdv-toast'); return t ? getComputedStyle(t).display : 'missing'; });
+  check('the edit button reacts (no editor here, so it explains)', toast === 'block', toast);
+  check('the policy blocks nothing of the viewer itself', seen.blocked.length === 0, seen.blocked);
+  check('no script errors on an ordinary page', seen.errors.length === 0, seen.errors);
+  check('no network requests from an ordinary page', seen.requests.length === 0, seen.requests);
+  await ctx.close();
+}
+
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mdv-smoke-'));
   const browser = await chromium.launch();
   try {
     await anchors(browser, tmp);
     await tasks(browser, tmp);
+    await hostile(browser, tmp);
+    await formatting(browser, tmp);
   } finally {
     await browser.close();
     fs.rmSync(tmp, { recursive: true, force: true });

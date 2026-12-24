@@ -26,10 +26,12 @@ from __future__ import annotations
 import hashlib
 import html
 import locale
+import secrets
 import sys
 import tempfile
 import unicodedata
 import webbrowser
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote
 
@@ -43,6 +45,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{csp}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <base href="{base_href}">
 <title>{title}</title>
@@ -52,9 +55,9 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
 <div class="toolbar">
   <span class="tb-file">{title}</span>
   <span class="tb-spacer"></span>
-  <button class="tb-btn" type="button" onclick="mdvToggleToc()" title="목차 보이기/숨기기">목차</button>
-  <button class="tb-btn" type="button" id="mdv-edit-btn" data-edit="{edit_href}" onclick="mdvEdit()" title="외부 편집기에서 열기">✎ 편집</button>
-  <button class="tb-btn" type="button" onclick="mdvToggleTheme()" title="라이트/다크 전환">◑ 테마</button>
+  <button class="tb-btn" type="button" id="mdv-toc-btn" title="목차 보이기/숨기기">목차</button>
+  <button class="tb-btn" type="button" id="mdv-edit-btn" data-edit="{edit_href}" title="외부 편집기에서 열기">✎ 편집</button>
+  <button class="tb-btn" type="button" id="mdv-theme-btn" title="라이트/다크 전환">◑ 테마</button>
 </div>
 <div class="layout">
   <aside class="toc-col">{toc}</aside>
@@ -63,7 +66,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   </main>
 </div>
 <div id="mdv-zoom" class="zoom-overlay"><img alt=""></div>
-<script>{script}</script>
+<script nonce="{nonce}">{script}</script>
 {math}
 </body>
 </html>
@@ -176,6 +179,9 @@ SCRIPT = """
       if(!blurred){ var p; try{p=decodeURIComponent(url.slice(url.indexOf(':')+1));}catch(e){p=url;} mdvToast(p); }
     },1400);
   };
+  document.getElementById('mdv-toc-btn').addEventListener('click',window.mdvToggleToc);
+  document.getElementById('mdv-edit-btn').addEventListener('click',window.mdvEdit);
+  document.getElementById('mdv-theme-btn').addEventListener('click',window.mdvToggleTheme);
   function mdvToast(path){
     var t=document.getElementById('mdv-toast');
     if(!t){ t=document.createElement('div'); t.id='mdv-toast'; document.body.appendChild(t); }
@@ -242,6 +248,182 @@ def _apply_task_lists(body: str) -> str:
     return _TASK_RE.sub(repl, body)
 
 
+# --- HTML sanitizer -----------------------------------------------------------
+# A document must not be able to run code in the viewer, and Markdown lets its
+# author write any HTML. So the rendered HTML is rebuilt from an allowlist:
+# only the tags and attributes named here come out, every text and attribute
+# value is escaped again, and no piece of the input is passed through as it
+# came. What the parser below makes of malformed markup therefore decides at
+# most what is shown, never what can run.
+_SAFE_TAGS = frozenset(
+    "a abbr b bdi bdo blockquote br caption center cite code col colgroup dd "
+    "del details dfn div dl dt em figcaption figure font h1 h2 h3 h4 h5 h6 hr "
+    "i img input ins kbd li mark ol p pre q rp rt ruby s samp small span strike "
+    "strong sub summary sup table tbody td tfoot th thead time tr tt u ul var "
+    "wbr".split())
+_VOID_TAGS = frozenset("br col hr img input wbr".split())
+# Dropped together with everything inside them (not text meant for reading).
+_DROP_WITH_CONTENT = frozenset(
+    "script style template title textarea xmp iframe noembed noframes noscript "
+    "plaintext svg math".split())
+_NESTING_DROPS = frozenset("svg math template".split())
+# A browser leaves <svg>/<math> again at these tags, so an unclosed "<svg>" in
+# running text must not swallow the rest of the document here either.
+_FOREIGN_BREAKOUT = frozenset(
+    "b big blockquote br center code dd div dl dt em h1 h2 h3 h4 h5 h6 hr i img "
+    "li ol p pre ruby s small span strong strike sub sup table tt u ul "
+    "var".split())
+# Addresses a link may not have: they run script in the page, or (mdedit:)
+# belong to the viewer's own edit button.
+_BLOCKED_LINK_SCHEMES = frozenset("javascript vbscript data mdedit".split())
+_IMAGE_SCHEMES = frozenset(("", "http", "https", "file"))
+_URL_SCHEME_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.\-]*(?=:)")
+_URL_IGNORED_RE = re.compile(r"[\t\n\r]")
+_URL_LEADING = "".join(map(chr, range(0x21)))
+_DATA_IMAGE_RE = re.compile(r"data:image/[a-z0-9.+\-]+[;,]", re.I)
+_NUMBER_RE = re.compile(r"[+-]?[0-9]{1,5}%?")
+_COLOR_RE = re.compile(r"#?[0-9a-zA-Z]{1,24}")
+_TEXT_ALIGN_RE = re.compile(r"\s*text-align\s*:\s*(left|right|center|justify)\s*;?\s*", re.I)
+_ALIGN_VALUES = frozenset(
+    "left right center justify top middle bottom baseline".split())
+_TEXT_ATTRS = frozenset("class title lang alt abbr datetime".split())
+_NUMBER_ATTRS = frozenset(
+    "width height colspan rowspan span start value size border cellpadding "
+    "cellspacing".split())
+_RESERVED_ID_PREFIX = "mdv-"  # ids of the viewer's own toolbar and overlays
+
+
+def _url_scheme(url: str) -> str:
+    """Scheme of a URL as a browser reads it, lower-case ("" when relative).
+
+    Browsers skip control characters and spaces in front of a URL and tabs and
+    line breaks anywhere in it, so ``" java\\tscript:"`` is ``javascript:``.
+    """
+    m = _URL_SCHEME_RE.match(_URL_IGNORED_RE.sub("", url).lstrip(_URL_LEADING))
+    return m.group(0).lower() if m else ""
+
+
+def _safe_link(url: str) -> bool:
+    return _url_scheme(url) not in _BLOCKED_LINK_SCHEMES
+
+
+def _safe_image(url: str) -> bool:
+    scheme = _url_scheme(url)
+    if scheme == "data":
+        return bool(_DATA_IMAGE_RE.match(
+            _URL_IGNORED_RE.sub("", url).lstrip(_URL_LEADING)))
+    # one letter is a Windows drive ("C:/figures/a.png"), not a scheme
+    return scheme in _IMAGE_SCHEMES or len(scheme) == 1
+
+
+def _clean_attribute(tag: str, name: str, value: str):
+    """Value to keep for one attribute of an allowed tag, or None to drop it."""
+    if name in _TEXT_ATTRS:
+        return value
+    if name == "id" or (name == "name" and tag == "a"):
+        ok = value and not value.lower().startswith(_RESERVED_ID_PREFIX)
+        return value if ok else None
+    if name == "href" and tag == "a":
+        return value if _safe_link(value) else None
+    if name == "src" and tag == "img":
+        return value if _safe_image(value) else None
+    if name in _NUMBER_ATTRS:
+        return value if _NUMBER_RE.fullmatch(value) else None
+    if name in ("align", "valign"):
+        return value.lower() if value.lower() in _ALIGN_VALUES else None
+    if name == "style":  # only what Markdown tables use for column alignment
+        m = _TEXT_ALIGN_RE.fullmatch(value)
+        return f"text-align: {m.group(1).lower()};" if m else None
+    if name == "dir":
+        return value.lower() if value.lower() in ("ltr", "rtl", "auto") else None
+    if name == "color" and tag == "font":
+        return value if _COLOR_RE.fullmatch(value) else None
+    if name == "type" and tag == "ol":
+        return value if value in ("1", "a", "A", "i", "I") else None
+    if name == "scope" and tag == "th":
+        return value.lower() if value.lower() in ("row", "col", "rowgroup", "colgroup") else None
+    if (name, tag) in (("open", "details"), ("reversed", "ol")):
+        return ""
+    return None
+
+
+class _Sanitizer(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self.open: list[str] = []   # allowed elements not closed yet
+        self.skipping = ""          # dropped element we are inside of
+        self.skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if self.skipping:
+            if tag == self.skipping and tag in _NESTING_DROPS:
+                self.skip_depth += 1
+                return
+            if not (self.skipping in ("svg", "math") and tag in _FOREIGN_BREAKOUT):
+                return
+            self.skipping = ""
+        if tag in _DROP_WITH_CONTENT:
+            self.skipping, self.skip_depth = tag, 1
+            return
+        if tag not in _SAFE_TAGS:
+            return
+        seen = {}
+        for name, value in attrs:   # like a browser, the first one counts
+            seen.setdefault(name, "" if value is None else value)
+        if tag == "input":          # only the checkbox of a task list item
+            if seen.get("type", "").lower() == "checkbox":
+                checked = " checked" if "checked" in seen else ""
+                self.out.append(f'<input type="checkbox" disabled{checked}>')
+            return
+        parts = [tag]
+        for name, value in seen.items():
+            kept = _clean_attribute(tag, name, value)
+            if kept is not None:
+                parts.append(f'{name}="{html.escape(kept, quote=True)}"')
+        self.out.append("<" + " ".join(parts) + ">")
+        if tag not in _VOID_TAGS:
+            self.open.append(tag)
+
+    def handle_endtag(self, tag):
+        if self.skipping:
+            if tag == self.skipping:
+                self.skip_depth -= 1
+                if self.skip_depth <= 0:
+                    self.skipping = ""
+                return
+            if not (self.skipping in ("svg", "math")
+                    and (tag in ("p", "br") or tag in self.open)):
+                return
+            self.skipping = ""
+        if tag in self.open:        # an end tag that closes nothing is dropped
+            while True:
+                closed = self.open.pop()
+                self.out.append(f"</{closed}>")
+                if closed == tag:
+                    break
+
+    def handle_data(self, data):
+        if not self.skipping:
+            self.out.append(html.escape(data, quote=False))
+
+    def result(self) -> str:
+        while self.open:            # the body cannot leave its container
+            self.out.append(f"</{self.open.pop()}>")
+        return "".join(self.out)
+
+
+def _sanitize_html(html_text: str) -> str:
+    """Rebuild rendered HTML from the allowlist above."""
+    parser = _Sanitizer()
+    try:
+        parser.feed(html_text)
+        parser.close()
+    except Exception:  # a parser failure must not open a hole
+        return html.escape(html_text)
+    return parser.result()
+
+
 # --- heading anchors ----------------------------------------------------------
 def _slug(text: str) -> str:
     """Anchor for a heading, built the way GitHub builds it.
@@ -269,6 +451,8 @@ def _make_slugify():
 
     def slugify(value: str, separator: str = "-") -> str:
         base = _slug(value) or "section"
+        if base.startswith(_RESERVED_ID_PREFIX):  # the viewer's own ids
+            base = "section-" + base
         slug = base
         while slug in seen:
             seen[base] += 1
@@ -394,23 +578,36 @@ HIGHLIGHT_CSS = _build_highlight_css()
 # file://). Loaded only when a document actually contains math.
 _MJ_VENDOR = Path(__file__).resolve().parent / "vendor" / "tex-svg.js"
 MATHJAX_URI = _MJ_VENDOR.as_uri() if _MJ_VENDOR.exists() else None
+# \mmlToken, \href, \class, \cssId, \style and \bbox put attributes of the
+# author's choosing (links, styles, ids) on the typeset formula. They are
+# redefined to show their content only.
 _MJ_CONFIG = (
-    r"""<script>window.MathJax={tex:{inlineMath:[['\\(','\\)']],"""
-    r"""displayMath:[['$$','$$'],['\\[','\\]']]},"""
+    r"""window.MathJax={tex:{inlineMath:[['\\(','\\)']],"""
+    r"""displayMath:[['$$','$$'],['\\[','\\]']],"""
+    r"""macros:{mmlToken:['\\mdvToken',1],mdvToken:['{#2}',2,''],href:['{#2}',2],"""
+    r"""class:['{#2}',2],cssId:['{#2}',2],style:['{#2}',2],bbox:['{#2}',2,'']}},"""
     r"""options:{skipHtmlTags:['script','noscript','style','textarea','pre','code']},"""
-    r"""svg:{fontCache:'local'}};</script>"""
+    r"""svg:{fontCache:'local'}};"""
 )
 
+# Only the viewer's own scripts carry the page's nonce, so nothing a document
+# brings along (and nothing MathJax is asked to load) can run. Images may come
+# from disk, from the document itself (data:) or from the web.
+_CSP = ("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
+        "img-src file: data: http: https:; form-action 'none'")
 
-def _math_block(math_present: bool) -> str:
+
+def _math_block(math_present: bool, nonce: str) -> str:
     if not (math_present and MATHJAX_URI):
         return ""
-    return _MJ_CONFIG + f'\n<script src="{html.escape(MATHJAX_URI, quote=True)}"></script>'
+    return (f'<script nonce="{nonce}">{_MJ_CONFIG}</script>\n'
+            f'<script nonce="{nonce}" src="{html.escape(MATHJAX_URI, quote=True)}"></script>')
 
 
 def render_html(md_text: str, title: str, base_href: str, edit_href: str) -> str:
     toc_html = ""
     has_toc = False
+    nonce = secrets.token_urlsafe(16)
     if markdown is not None:
         md = markdown.Markdown(
             extensions=["fenced_code", "tables", "toc", "sane_lists",
@@ -427,15 +624,18 @@ def render_html(md_text: str, title: str, base_href: str, edit_href: str) -> str
         protected, math_list = _protect_math(md_text)
         body = md.convert(protected)
         body = _apply_task_lists(body)
-        body = _restore_math(body, math_list)
-        toc_html = _restore_math(getattr(md, "toc", "") or "", math_list)
+        body = _sanitize_html(_restore_math(body, math_list))
+        toc_html = _sanitize_html(
+            _restore_math(getattr(md, "toc", "") or "", math_list))
         has_toc = bool(getattr(md, "toc_tokens", []))
-        math_block = _math_block(bool(math_list))
+        math_block = _math_block(bool(math_list), nonce)
     else:
         body = "<pre>" + html.escape(md_text) + "</pre>"
         math_block = ""
 
     return PAGE_TEMPLATE.format(
+        csp=_CSP.format(nonce=nonce),
+        nonce=nonce,
         base_href=html.escape(base_href, quote=True),
         title=html.escape(title),
         css=CSS,

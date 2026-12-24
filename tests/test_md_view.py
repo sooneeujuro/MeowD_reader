@@ -3,9 +3,14 @@
 Run from the repository root:  pip install -r tests/requirements.txt && pytest
 """
 
+import html
+import random
 import re
+from pathlib import Path
 
 import md_view
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 def render(md_text):
@@ -77,6 +82,206 @@ def test_square_brackets_that_are_not_task_markers_are_left_alone():
     assert "<p>para [ ] text</p>" in body
     assert "- [ ] in code" in body
     assert "<li>item with [x] inside</li>" in body
+
+
+# --- what a document may bring along ---------------------------------------------
+
+# Everything the sanitizer writes has one of these shapes; text between the
+# tags never contains a raw "<" or ">".
+_ATTRIBUTE = (r'(?:class|title|lang|alt|abbr|datetime|id|name|href|src|width|height|colspan|rowspan'
+              r'|span|start|value|size|border|cellpadding|cellspacing|align|valign|style|dir|color'
+              r'|type|scope|open|reversed)="[^"<>]*"')
+
+
+def assert_harmless(markup):
+    """The markup has only allowlisted tags and attributes, and safe addresses."""
+    tag = "(?:" + "|".join(sorted(md_view._SAFE_TAGS, key=len, reverse=True)) + ")"
+    assert re.fullmatch(
+        rf'(?:[^<>]|<{tag}(?: {_ATTRIBUTE})*>|</{tag}>|<input type="checkbox" disabled(?: checked)?>)*',
+        markup), markup
+    for tag, name, value in re.findall(r'<(\w+)[^<>]* (href|src|style)="([^"]*)"', markup):
+        value = html.unescape(value)
+        address = re.sub(r"[\x00-\x20]", "", value).lower()
+        if name == "style":
+            assert re.fullmatch(r"text-align: (left|right|center|justify);", value), markup
+        elif name == "src":
+            assert tag == "img", markup
+            assert not address.startswith(("javascript:", "vbscript:", "mdedit:")), markup
+            assert not address.startswith("data:") or address.startswith("data:image/"), markup
+        else:
+            assert tag == "a", markup
+            assert not address.startswith(("javascript:", "vbscript:", "mdedit:", "data:")), markup
+
+
+def test_nothing_that_runs_or_restyles_is_on_the_allowlist():
+    assert not md_view._SAFE_TAGS & set(
+        "script style iframe frame frameset object embed applet form button select textarea "
+        "option link meta base title head body html main svg math template noscript video "
+        "audio source track canvas dialog marquee".split())
+    assert {"br", "sub", "sup", "span", "div", "details", "summary", "img", "table",
+            "kbd", "mark"} <= md_view._SAFE_TAGS
+
+
+def test_scripts_frames_and_styles_are_dropped_with_their_content():
+    _, body, _ = render(
+        "before\n\n<script>alert('s')</script>\n\n"
+        "<iframe src=\"https://example.invalid/\">framed</iframe>\n\n"
+        "<object data=\"x.swf\">object</object>\n\n<embed src=\"x.swf\">\n\n"
+        "<style>.md-body{display:none}</style>\n\n"
+        "<svg onload=\"alert(1)\"><script>alert('v')</script></svg>\n\n"
+        "<math><mtext><script>alert('m')</script></mtext></math>\n\n"
+        "<form action=\"https://example.invalid/\"><button>send</button></form>\n\nafter\n")
+    assert_harmless(body)
+    for gone in ("alert", "display:none", "framed", "<script", "<iframe", "<object", "<embed",
+                 "<style", "<svg", "<math", "<form", "<button"):
+        assert gone not in body, gone
+    assert "<p>before</p>" in body and "<p>after</p>" in body
+    assert "send" in body  # a tag that is merely not allowed keeps its text
+
+
+def test_event_handlers_and_inline_styles_are_dropped():
+    _, body, _ = render(
+        '<img src="a.png" onerror="alert(1)" ONLOAD=alert(2)>\n\n'
+        '<div onclick="alert(3)" style="position:fixed;top:0">box</div>\n\n'
+        '<details open ontoggle="alert(4)"><summary>s</summary>d</details>\n\n'
+        '## Heading {: onclick="alert(5)" style="color:red" }\n\n'
+        '![x](b.png){: onerror="alert(6)" }\n')
+    assert_harmless(body)
+    assert "alert" not in body and "position" not in body and "color:red" not in body
+    assert '<img src="a.png">' in body and "<div>box</div>" in body
+    assert '<details open=""><summary>s</summary>d</details>' in body
+    assert '<h2 id="heading">Heading</h2>' in body
+    assert '<img alt="x" src="b.png">' in body
+
+
+def test_links_and_images_cannot_carry_script_addresses():
+    hrefs = ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "  javascript:alert(1)",
+             "java&#115;cript:alert(1)", "java&Tab;script:alert(1)", "java&#10;script:alert(1)",
+             "javascript&colon;alert(1)", "&#x1;javascript:alert(1)", "vbscript:msgbox(1)",
+             "data:text/html,<script>alert(1)</script>", "mdedit:C%3A%5Cnotes%5Cother.md"]
+    md = "".join(f'<a href="{h}">link {i}</a>\n\n' for i, h in enumerate(hrefs))
+    md += ("[md](javascript:alert(1))\n\n[ref][r]\n\n[r]: javascript:alert(2)\n\n"
+           "![img](javascript:alert(3))\n\n<img src=\"data:text/html,x\" alt=\"d\">\n")
+    _, body, _ = render(md)
+    assert_harmless(body)
+    assert "href" not in body and "src" not in body
+    assert body.count("<a>") == len(hrefs) + 2 and "<a>link 10</a>" in body
+    assert '<img alt="img">' in body and '<img alt="d">' in body
+
+
+def test_ordinary_addresses_are_kept():
+    _, body, _ = render(
+        "[web](https://example.invalid/a?b=1&c=2) [mail](mailto:someone@example.invalid) "
+        "[file](other.md) [anchor](#top) [drive](C:/notes/other.md)\n\n"
+        "![rel](figures/a.png) ![web](https://example.invalid/b.png) ![drive](C:/figures/c.png)\n"
+        '<img src="data:image/png;base64,iVBORw0KGgo=" alt="inline">\n')
+    assert_harmless(body)
+    for kept in ('href="https://example.invalid/a?b=1&amp;c=2"', 'href="mailto:someone@example.invalid"',
+                 'href="other.md"', 'href="#top"', 'href="C:/notes/other.md"',
+                 'src="figures/a.png"', 'src="https://example.invalid/b.png"',
+                 'src="C:/figures/c.png"', 'src="data:image/png;base64,iVBORw0KGgo="'):
+        assert kept in body, kept
+
+
+def test_ordinary_formatting_survives():
+    _, body, _ = render((FIXTURES / "formatting.md").read_text(encoding="utf-8"))
+    assert_harmless(body)
+    for kept in ("줄바꿈<br>다음 줄", "H<sub>2</sub>O", "x<sup>2</sup>", "<kbd>Ctrl</kbd>+<kbd>C</kbd>",
+                 "<mark>형광펜</mark>", '<span class="note" title="풍선말">스팬</span>',
+                 '<div align="center">가운데 정렬</div>',
+                 "<details><summary>더 보기</summary>접힌 내용</details>",
+                 '<img alt="옆 파일 그림" src="pic.svg" width="48">',
+                 'alt="문서에 든 그림" width="24" height="24">',
+                 '<th style="text-align: left;">왼쪽</th>', '<td style="text-align: right;">나</td>',
+                 '<sup id="fnref:1"><a class="footnote-ref" href="#fn:1">1</a></sup>',
+                 '<li id="fn:1">', '<div class="codehilite"><pre><span></span><code>',
+                 '<li class="task"><input type="checkbox" disabled checked> 끝낸 일</li>'):
+        assert kept in body, kept
+
+
+def test_angle_brackets_in_code_math_and_prose_stay_text():
+    _, body, _ = render(
+        "Inline `a < b && c > d` and `<script>x</script>`.\n\n"
+        "    indented <b>code</b>\n\n"
+        "```html\n<div onclick=\"x\">&amp;</div>\n```\n\n"
+        "Math $a_1 < b_2$ and $c_3 > d_4$; prose 1 < 2 and 3 > 2, R&D, &lt;b&gt;.\n")
+    assert_harmless(body)
+    assert "<code>a &lt; b &amp;&amp; c &gt; d</code>" in body
+    assert "<code>&lt;script&gt;x&lt;/script&gt;</code>" in body
+    text = html.unescape(re.sub(r"<[^>]+>", "", body))  # the code blocks are highlighted
+    assert "indented <b>code</b>" in text and '<div onclick="x">&amp;</div>' in text
+    assert r"\(a_1 &lt; b_2\)" in body and r"\(c_3 &gt; d_4\)" in body
+    assert "prose 1 &lt; 2 and 3 &gt; 2, R&amp;D, &lt;b&gt;." in body
+
+
+def test_a_document_cannot_close_or_imitate_the_viewers_own_elements():
+    page, body, toc = render(
+        "# mdv-zoom\n\n</main></div><div class=\"toolbar\">fake bar</div>\n\n"
+        "<div id=\"mdv-toast\">x</div> <a name=\"mdv-edit-btn\">y</a> <span id=\"note-1\">z</span>\n")
+    assert_harmless(body)
+    assert page.count("</main>") == 1 and page.count('<main class="md-body">') == 1
+    assert 'id="mdv-' not in body and 'name="mdv-' not in body and '<span id="note-1">z</span>' in body
+    # the heading keeps a working anchor outside the names the viewer uses itself
+    assert heading_ids(body) == ["section-mdv-zoom"] and 'href="#section-mdv-zoom"' in toc
+
+
+def test_the_hostile_fixture_comes_out_harmless():
+    _, body, toc = render((FIXTURES / "hostile.md").read_text(encoding="utf-8"))
+    assert_harmless(body)
+    assert_harmless(toc)
+    # text that only looks like markup is still there to read
+    text = html.unescape(re.sub(r"<[^>]+>", "", body))
+    assert "<img src=missing-w.png onerror=__pwn('inline-code')>" in text
+    assert "<img src=missing-x.png onerror=__pwn('entities')>" in text
+    assert "<script>__pwn('code-block')</script>" in text
+    assert 'title="&lt;img src=missing-y.png onerror=__pwn(&#x27;entity-attribute&#x27;)&gt;"' in body
+
+
+def test_sanitizer_output_keeps_its_shape_for_arbitrary_input():
+    pieces = ["<", ">", "</", "/>", "<!--", "-->", "--!>", "<![CDATA[", "]]>", "<?", "?>", "<!",
+              '"', "'", "=", " ", "\n", "\t", "\x00", "&", ";", "&lt;", "&#x6A;", "&colon;", "&Tab;",
+              "script", "style", "img", "svg", "math", "a", "div", "p", "iframe", "textarea",
+              "title", "template", "noscript", "xmp", "plaintext", "details", "input", "table",
+              "td", "pre", "code", "mtext", "mglyph", "foreignObject", "onerror", "onclick",
+              "href", "src", "style", "id", "class", "name", "type", "checkbox", "javascript:",
+              "data:", "data:image/png", "mdedit:", "mdv-zoom", "text-align:left", "alert(1)", "x"]
+    rng = random.Random(20240229)
+    for _ in range(3000):
+        markup = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 40)))
+        assert_harmless(md_view._sanitize_html(markup))
+
+
+def test_markup_the_parser_cannot_read_is_shown_as_text(monkeypatch):
+    def broken(self, data):
+        raise ValueError("unreadable")
+    monkeypatch.setattr(md_view._Sanitizer, "feed", broken)
+    assert md_view._sanitize_html('<img src=x onerror="alert(1)">') == (
+        "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;")
+
+
+def test_only_the_viewers_own_scripts_are_allowed_to_run():
+    page, _, _ = render("# t\n\n$a_1$\n")
+    policy = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)">', page).group(1)
+    directives = dict(d.strip().split(" ", 1) for d in policy.split(";"))
+    nonce = re.fullmatch(r"'nonce-([A-Za-z0-9_-]{16,})'", directives["script-src"]).group(1)
+    assert directives["default-src"] == "'none'" and directives["form-action"] == "'none'"
+    # the policy comes before anything a document could add, every script of the
+    # page carries the nonce, and the toolbar no longer needs inline handlers
+    assert page.index("Content-Security-Policy") < page.index("<base ")
+    scripts = re.findall(r"<script\b([^>]*)>", page)
+    assert len(scripts) == 3 and all(f'nonce="{nonce}"' in s for s in scripts)
+    assert not re.search(r"\son\w+=", page.split("<script", 1)[0])
+    other = re.search(r"'nonce-([^']*)'", render("# t\n")[0]).group(1)
+    assert other != nonce
+
+
+def test_tex_commands_that_set_attributes_only_show_their_content():
+    # \mmlToken[href=..], \href, \class, \cssId, \style and \bbox would put links,
+    # ids and styles of the author's choosing on the typeset formula
+    config = md_view._MJ_CONFIG
+    macros = config.split("macros:{", 1)[1].split("}}", 1)[0]
+    for name in ("mmlToken", "href", "class", "cssId", "style", "bbox"):
+        assert re.search(rf"\b{name}:\[", macros), name
 
 
 # --- reading the file -----------------------------------------------------------
