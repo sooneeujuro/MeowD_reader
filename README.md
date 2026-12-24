@@ -70,6 +70,8 @@ VS Code / Cursor는 너무 무겁다 싶을 때. 스크립트 한 개 + 작은 �
 chmod +x mac/setup_mac.command
 ./mac/setup_mac.command     # markdown/pygments 설치 + .app 생성 + .md 연결
 ```
+Homebrew Python처럼 라이브러리를 바로 설치할 수 없는 경우에는 전용 가상환경 `~/Library/Application Support/MeowD reader/venv` 를 만들어 거기에 설치합니다.
+
 > ⚠️ 이 스크립트는 Windows에서 작성돼 **macOS 실테스트 전**입니다. 막히면 위 **유니버설** 방식을 쓰면 설치 없이 바로 됩니다 — 에러는 이슈로 환영합니다.
 
 > 네이티브(②·③)는 렌더한 HTML 사본을 임시 폴더의 `md-viewer` 아래(Windows는 `%TEMP%\md-viewer`)에 만들어 브라우저로 엽니다. 사흘 넘게 다시 열지 않은 사본은 다음 실행 때 자동으로 지워집니다.
@@ -81,7 +83,8 @@ chmod +x mac/setup_mac.command
 브라우저는 보안상 프로그램을 직접 못 띄웁니다. 그래서 `mdedit:` **커스텀 URL 프로토콜**을 등록해 두고,
 편집 버튼이 `mdedit:<경로>` 링크를 열면 작은 핸들러(Win: `md_edit.exe` / mac: `.app`)가 받아 **외부 편집기**로 그 파일을 엽니다. 뷰어 자체는 끝까지 **읽기 전용**이라 가볍습니다.
 
-- Windows 편집기 변경: [`editor.txt`](editor.txt) 첫 줄에 실행파일 경로
+- 편집 버튼으로 열리는 것은 실제로 있는 `.md` · `.markdown` 파일뿐입니다. Windows에서는 `C:\…` 처럼 드라이브 문자로 시작하는 경로여야 합니다 (`\\서버\…` 네트워크 경로는 안 됨). 다른 확장자의 파일을 열면 버튼이 꺼져 있습니다.
+- Windows 편집기 변경: [`editor.txt`](editor.txt) 첫 줄(`#` 주석 제외)에 실행파일(`.exe`) 경로. `%LOCALAPPDATA%` 같은 환경변수를 쓸 수 있고, `.bat` · `.cmd` 는 쓸 수 없습니다. 지정한 편집기를 실행하지 못하면 알림을 띄우고 메모장으로 엽니다.
 - macOS: 기본 텍스트편집기(`open -t`)
 
 > 💡 설치 직후 편집 버튼이 반응 없으면 **브라우저를 완전히 재시작**하세요 — 브라우저가 새 `mdedit:` 프로토콜을 인식하려면 한 번 재시작이 필요합니다. 누르면 뜨는 "열기?" 창은 **허용**. (그래도 안 열리면 버튼이 파일 경로 안내를 띄워줍니다.)
@@ -92,6 +95,8 @@ chmod +x mac/setup_mac.command
 
 - **Windows**: 설치 폴더에서 `.\update.ps1` 실행 → 바뀐 파일만 받아 적용.
   엔진(`md_view.py`) 패치는 **재빌드 없이** `.md` 다시 열면 끝. 런처(`.cs`)·아이콘이 바뀐 경우에만 자동 재빌드. (기본 연결은 안 건드림)
+  파일을 하나라도 받지 못하면 아무것도 바꾸지 않고 오류로 끝나니, 그때는 다시 실행하면 됩니다.
+  > ⚠️ **예전에 설치했다면 한 번만**: 옛 `update.ps1` 은 자기 자신을 갱신하지 못합니다. 설치 폴더에서 `Invoke-WebRequest https://raw.githubusercontent.com/sooneeujuro/MeowD_reader/main/update.ps1 -OutFile update.ps1 -UseBasicParsing` 으로 새 파일을 직접 받은 뒤 실행하세요. 그다음부터는 스스로 갱신됩니다.
 - **유니버설 링크(GitHub Pages)**: **할 일 없음** — 항상 최신이 서빙됩니다. 브라우저만 새로고침.
 - **저장소를 직접 clone한 경우**: `git pull`.
 
