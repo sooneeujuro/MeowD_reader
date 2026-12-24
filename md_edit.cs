@@ -7,7 +7,8 @@
 // existing .md / .markdown file on a drive letter is accepted (TryGetPath).
 //
 // Editor: first non-comment line of editor.txt (next to this exe) if present,
-// otherwise notepad.exe.
+// with %VARIABLES% expanded, otherwise notepad.exe. If that editor cannot be
+// started we say so and use notepad.exe.
 
 using System;
 using System.Diagnostics;
@@ -34,7 +35,7 @@ internal static class MdEdit
         }
 
         string exeDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-        string editor = "notepad.exe";
+        string editor = null, problem = null;
         try
         {
             string cfg = Path.Combine(exeDir, "editor.txt");
@@ -43,18 +44,39 @@ internal static class MdEdit
                 foreach (string line in File.ReadAllLines(cfg))
                 {
                     string t = line.Trim();
-                    if (t.Length > 0 && !t.StartsWith("#")) { editor = t; break; }
+                    if (t.Length > 0 && !t.StartsWith("#"))
+                    {
+                        editor = Environment.ExpandEnvironmentVariables(t).Trim('"');
+                        break;
+                    }
                 }
             }
         }
-        catch { }
+        catch (Exception e) { problem = "editor.txt 를 읽지 못했습니다: " + e.Message; }
 
-        try { Launch(editor, path); }
-        catch
+        if (editor != null)
         {
-            try { Launch("notepad.exe", path); }
-            catch { return 1; }
+            try
+            {
+                // Windows would run these through cmd.exe.
+                if (Regex.IsMatch(editor, @"\.(bat|cmd)[ .]*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                    throw new NotSupportedException(".bat / .cmd 대신 실행파일(.exe)을 지정하세요.");
+                Launch(editor, path);
+                return 0;
+            }
+            catch (Exception e)
+            {
+                problem = "editor.txt 의 편집기를 실행하지 못했습니다: " + editor + "\n" + e.Message;
+            }
         }
+
+        try { Launch("notepad.exe", path); }
+        catch (Exception e)
+        {
+            Notify((problem == null ? "" : problem + "\n\n") + "메모장도 실행하지 못했습니다: " + e.Message);
+            return 1;
+        }
+        if (problem != null) Notify(problem + "\n\n대신 메모장으로 열었습니다.");
         return 0;
     }
 

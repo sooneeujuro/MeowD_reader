@@ -1,5 +1,6 @@
 # "✎ 편집" 버튼이 .md 파일을 열 편집기.
 # 주석(#)이 아닌 첫 줄의 실행파일을 사용합니다. 없으면 메모장(notepad.exe).
+# %LOCALAPPDATA% 같은 환경변수를 쓸 수 있고, 실행에 실패하면 알림을 띄우고 메모장으로 엽니다.
 # 예시:
 #   C:\Program Files\Notepad++\notepad++.exe
 #   %LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe

@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from urllib.parse import quote
 
-from winlib import MCS, MONO, compile_cs, fake_program, read_log
+from winlib import MCS, MONO, ROOT, compile_cs, fake_program, read_log
 
 
 @unittest.skipUnless(MCS and MONO and os.name == "posix", "needs mcs and mono")
@@ -76,6 +76,42 @@ class MdEdit(unittest.TestCase):
             with self.subTest(args=args):
                 result, log = self.edit(*args, opens=False)
                 self.assertEqual((result.returncode, log), (1, []))
+
+    def edit_with(self, editor_txt, env=None):
+        """Open a valid file with this editor.txt; return stderr and the log."""
+        (self.dir / "editor.txt").write_text(editor_txt, encoding="utf-8")
+        (self.dir / "C:\\a.md").touch()
+        result, log = self.edit("mdedit:C%3A%5Ca.md", opens=True, env=env)
+        self.assertEqual(result.returncode, 0)
+        return result.stderr, log
+
+    def test_editor_txt_example_expands_environment_variables(self):
+        # The %LOCALAPPDATA% example shipped in editor.txt, uncommented.
+        example = next(line.lstrip("# ") for line in
+                       (ROOT / "editor.txt").read_text(encoding="utf-8").splitlines()
+                       if "%LOCALAPPDATA%\\" in line)
+        # mono turns the backslashes of a program name into slashes.
+        code = self.dir / example.replace("%LOCALAPPDATA%", "local").replace("\\", "/")
+        code.parent.mkdir(parents=True)
+        fake_program(code, self.log)
+        for line in (example, f'"{example}"'):
+            with self.subTest(line=line):
+                stderr, log = self.edit_with("# note\n" + line + "\n", env={"LOCALAPPDATA": str(self.dir / "local")})
+                self.assertEqual((stderr, log), ("", ["Code.exe|C:\\a.md"]))
+
+    def test_says_when_falling_back_to_notepad(self):
+        fake_program(self.dir / "bin" / "code.cmd", self.log)
+        for editor in ("missing-editor.exe", "%NOT_SET_HERE%\\x.exe", "code.cmd"):
+            with self.subTest(editor=editor):
+                stderr, log = self.edit_with(editor)
+                self.assertEqual(log, ["notepad.exe|C:\\a.md"])
+                self.assertIn(editor, stderr)
+                self.assertIn("메모장으로 열었습니다", stderr)
+
+    def test_default_notepad_is_silent(self):
+        for text in ("# only comments\n", (ROOT / "editor.txt").read_text(encoding="utf-8")):
+            stderr, log = self.edit_with(text)
+            self.assertEqual((stderr, log), ("", ["notepad.exe|C:\\a.md"]))
 
 
 if __name__ == "__main__":
