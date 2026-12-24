@@ -874,9 +874,19 @@ def main(argv: list[str]) -> int:
     return 0
 
 
-def _open_html(html_text: str, src: Path) -> None:
+def _page_dir() -> Path:
+    """The folder of the rendered pages; on a shared /tmp only its owner may look in."""
     out_dir = Path(tempfile.gettempdir()) / "md-viewer"
     out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        out_dir.chmod(0o700)
+    except OSError:
+        pass
+    return out_dir
+
+
+def _open_html(html_text: str, src: Path) -> None:
+    out_dir = _page_dir()
     try:
         key = str(src.resolve())
     except OSError:
@@ -889,8 +899,7 @@ def _open_html(html_text: str, src: Path) -> None:
 
 def _open_message(title: str, detail: str) -> None:
     fake_md = f"# {title}\n\n```\n{detail}\n```"
-    out_dir = Path(tempfile.gettempdir()) / "md-viewer"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = _page_dir()
     out = out_dir / "_message.html"
     out.write_text(render_html(fake_md, title, "", "mdedit:"), encoding="utf-8")
     webbrowser.open(out.as_uri())

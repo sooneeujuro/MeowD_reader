@@ -619,3 +619,17 @@ def test_cleaning_up_follows_no_links_and_survives_a_missing_folder(tmp_path, mo
     assert target.read_text(encoding="utf-8") == "someone else's file"
     assert (out / "0123456789ab.html").is_symlink()
 
+
+def test_the_folder_of_rendered_pages_is_private(tmp_path, monkeypatch):
+    if os.name != "posix":                        # Windows has a temp folder per user
+        return
+    monkeypatch.setattr(md_view.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(md_view.webbrowser, "open", lambda *a, **k: True)
+    src = tmp_path / "a.md"
+    src.write_text("# A\n", encoding="utf-8")
+    out = tmp_path / "md-viewer"
+    for argv in ([str(src)], []):                 # a document, the message page
+        out.mkdir(exist_ok=True)
+        out.chmod(0o755)                          # as earlier versions left it
+        md_view.main(argv)
+        assert out.stat().st_mode & 0o777 == 0o700
