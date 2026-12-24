@@ -534,6 +534,7 @@ _MJ_MDLINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _MJ_HTMLTAG = re.compile(
     r"""<(/?)([a-zA-Z][a-zA-Z0-9:-]*)"""
     r"""((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*/?>""")
+# These have no closing tag to tell them by, so "a<br>c" always loses its middle.
 _MJ_VOID_TAGS = {"br", "hr", "img", "wbr"}
 _MJ_HASH = re.compile(r"(?<!\\)#")
 _MJ_PCT = re.compile(r"(?<!\\)%")
