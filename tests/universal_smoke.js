@@ -31,7 +31,7 @@ function check(name, ok, detail) {
 async function open(browser, opts) {
   opts = opts || {};
   const ctx = await browser.newContext({ viewport: { width: 1100, height: 500 } });
-  const seen = { requests: [], errors: [], fired: new Set(), blocked: [] };
+  const seen = { requests: [], errors: [], fired: new Set(), blocked: [], images: [] };
   await ctx.route(/^https?:/, route => {
     const url = route.request().url();
     seen.requests.push(url);
@@ -56,6 +56,7 @@ async function open(browser, opts) {
   });
   const page = await ctx.newPage();
   page.on('pageerror', e => seen.errors.push(String(e)));
+  page.on('request', request => { if (request.resourceType() === 'image') seen.images.push(request.url()); });
   const url = 'file://' + (opts.viewer || VIEWER);
   await page.goto(url);
   await page.waitForTimeout(300);
@@ -250,6 +251,31 @@ async function formatting(browser, tmp) {
   check('the policy blocks nothing of the viewer itself', seen.blocked.length === 0, seen.blocked);
   check('no script errors on an ordinary page', seen.errors.length === 0, seen.errors);
   check('only MathJax was asked for on an ordinary page', seen.requests.every(u => MATHJAX_URL.test(u)), seen.requests);
+  await ctx.close();
+}
+
+// A page is not told which folder a chosen file came from, so a picture next
+// to the document cannot be shown: it is named, and nothing is asked for at
+// an address that would mean a file next to the viewer (or another machine).
+async function pictures(browser, tmp) {
+  const { ctx, page, seen } = await open(browser);
+  const file = path.join(tmp, 'pictures.md');
+  fs.writeFileSync(file, '# 그림\n\n![옆 파일 그림](pic.svg)\n\n![하위 폴더](figures/result-01.png "제목")\n\n![](../up.png)\n\n'
+    + '<img src="//files.invalid/share/a.png" alt="호스트만">\n\n![원격](https://example.invalid/remote.png)\n\n'
+    + '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="문서에 든 그림">\n');
+  await load(page, file);
+  const r = await page.evaluate(() => ({
+    notes: [...document.querySelectorAll('main .noimg')].map(n => n.textContent),
+    explained: [...document.querySelectorAll('main .noimg')].every(n => n.title.includes('그림') && getComputedStyle(n).borderStyle === 'dashed'),
+    images: [...document.querySelectorAll('main img')].map(i => [i.alt, i.naturalWidth]),
+  }));
+  check('a picture next to the document is named instead of shown broken',
+    r.notes.join('|') === '그림: 옆 파일 그림 (pic.svg)|그림: 하위 폴더 (figures/result-01.png)|그림: ../up.png|그림: 호스트만 (//files.invalid/share/a.png)'
+    && r.explained, r);
+  check('pictures with a full address or inside the document are still images',
+    r.images.join('|') === '원격,0|문서에 든 그림,1', r.images);
+  check('nothing is asked for next to the viewer or on another machine',
+    seen.images.filter(u => !/^data:/.test(u)).join() === 'https://example.invalid/remote.png', seen.images.map(u => u.slice(0, 80)));
   await ctx.close();
 }
 
@@ -483,6 +509,7 @@ async function fileName(browser, tmp) {
     await hostile(browser, tmp);
     await formatting(browser, tmp);
     await anchors(browser, tmp);
+    await pictures(browser, tmp);
     await tasks(browser);
     await shape(browser);
     await math(browser, tmp);

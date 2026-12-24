@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-HsKO5NIklEO27cZl+ikvSE+Mi36wBcfJijwRxchB/h8=' https://cdn.jsdelivr.net/npm/mathjax@3/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-mHhlolwZj/SlHIuOGV2cZMGnBq/zUeqFeHwh9VFWWkE=' https://cdn.jsdelivr.net/npm/mathjax@3/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeowD reader</title>
 <style>
@@ -70,6 +70,7 @@ body.dragging .drop{border-color:var(--accent);color:var(--fg)}
 .md table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}
 .md th,.md td{border:1px solid var(--border);padding:6px 13px}.md tr:nth-child(2n){background:var(--stripe)}
 .md img{max-width:100%}
+.md .noimg{display:inline-block;padding:.1em .6em;border:1px dashed var(--border);border-radius:6px;color:var(--muted);font-size:.9em}
 @media print{.toolbar,.toc{display:none}.layout{display:block;padding:0;max-width:none}.md{max-width:none;padding:0}}
 </style>
 </head>
@@ -224,6 +225,14 @@ function copyAllowed(from,to,math,verbatim){
       el.setAttribute('type','checkbox');el.setAttribute('disabled','');
       if('checked' in seen)el.setAttribute('checked','');
       to.appendChild(el);continue;}
+    if(tag==='img'&&'src' in seen&&bareUrl(seen.src)&&urlScheme(seen.src)===''){
+      // A picture next to the document. A page is not told which folder a
+      // chosen file came from, so the address would be looked up next to the
+      // viewer instead: it is named and not asked for.
+      const note=document.createElement('span');note.className='noimg';
+      note.setAttribute('title','문서 옆에 있는 그림 파일은 브라우저에서 여는 뷰어가 읽을 수 없습니다');
+      note.textContent='그림: '+(seen.alt?seen.alt+' ('+seen.src+')':seen.src);
+      to.appendChild(note);continue;}
     for(const name in seen){const kept=cleanAttribute(tag,name,seen[name]);
       if(kept!==null)el.setAttribute(name,kept);}
     if(tag in HEADINGS&&!el.hasAttribute('id')) // named after what was typed, math included
