@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
+import pytest
+
 import md_view
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -633,3 +635,63 @@ def test_the_folder_of_rendered_pages_is_private(tmp_path, monkeypatch):
         out.chmod(0o755)                          # as earlier versions left it
         md_view.main(argv)
         assert out.stat().st_mode & 0o777 == 0o700
+        (page,) = out.iterdir()
+        assert page.stat().st_mode & 0o777 == 0o600
+        page.unlink()
+
+
+def test_a_folder_of_someone_else_is_not_used_for_rendered_pages(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("Windows has a temp folder per user")
+    opened = []
+    monkeypatch.setattr(md_view.webbrowser, "open", opened.append)
+    src = tmp_path / "a.md"
+    src.write_text("# A\n", encoding="utf-8")
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    lstat = Path.lstat
+
+    def lstat_of_their_folder(path):
+        info = lstat(path)
+        if path != tmp_path / "folder" / "md-viewer":
+            return info
+        return os.stat_result([*info[:4], os.getuid() + 1, *info[5:]])
+
+    monkeypatch.setattr(Path, "lstat", lstat_of_their_folder)
+    for kind, take_the_name in (
+            ("folder", lambda path: path.mkdir()),
+            ("link", lambda path: path.symlink_to(theirs, target_is_directory=True)),
+            ("dangling", lambda path: path.symlink_to(tmp_path / "nowhere")),
+            ("file", lambda path: path.write_text("x", encoding="utf-8"))):
+        temp = tmp_path / kind
+        temp.mkdir()
+        monkeypatch.setattr(md_view.tempfile, "tempdir", str(temp))
+        take_the_name(temp / "md-viewer")
+        opened.clear()
+        assert md_view.main([str(src)]) == 0
+        assert md_view.main([]) == 2                  # finds the same folder again
+        (spare,) = [p for p in temp.iterdir() if p.name != "md-viewer"]
+        assert [url.rsplit("/", 2)[1] for url in opened] == [spare.name] * 2, kind
+        assert spare.stat().st_mode & 0o777 == 0o700
+        stale = time.time() - 10 * 86400
+        for page in spare.iterdir():
+            os.utime(page, (stale, stale))
+        md_view._remove_old_pages()
+        assert list(spare.iterdir()) == []
+    assert list((tmp_path / "folder" / "md-viewer").iterdir()) == []
+    assert list(theirs.iterdir()) == []
+
+
+def test_a_link_in_place_of_a_rendered_page_is_not_followed(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("Windows has a temp folder per user")
+    monkeypatch.setattr(md_view.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(md_view.webbrowser, "open", lambda url: None)
+    note = tmp_path / "note.txt"
+    note.write_text("mine", encoding="utf-8")
+    page = tmp_path / "md-viewer" / "_message.html"
+    page.parent.mkdir()
+    page.symlink_to(note)
+    md_view.main([])
+    assert note.read_text(encoding="utf-8") == "mine"
+    assert not page.is_symlink() and "<!DOCTYPE html>" in page.read_text(encoding="utf-8")

@@ -28,6 +28,7 @@ import html
 import locale
 import os
 import secrets
+import stat
 import string
 import sys
 import tempfile
@@ -826,21 +827,42 @@ def _decode_markdown(data: bytes) -> str:
 
 _KEEP_DAYS = 3  # a rendered page not opened again for this long is removed
 _OWN_PAGE_RE = re.compile(r"(?:[0-9a-f]{12}|_message)\.html")
+_SPARE_DIR = "md-viewer-pages-"  # and random letters: see _page_dir
+
+
+def _is_own_dir(path: Path) -> bool:
+    """Whether ``path`` is a folder of this user and not a link to one."""
+    if os.name != "posix":  # the temp folder is the user's own
+        return path.is_dir()
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+
+
+def _own_page_dirs() -> list[Path]:
+    """The folders with rendered pages of this user, the usual one first."""
+    temp = Path(tempfile.gettempdir())
+    found = [temp / "md-viewer", *sorted(temp.glob(_SPARE_DIR + "*"))]
+    return [path for path in found if _is_own_dir(path)]
 
 
 def _remove_old_pages() -> None:
     """Delete the rendered pages this viewer left in the temp folder long ago.
 
-    Every opened document is written to ``<temp>/md-viewer`` as a complete
-    copy and nothing else ever removes it. Only files with the names this
+    Every opened document is written to the folder of ``_page_dir`` as a
+    complete copy and nothing else ever removes it. Only files with the names this
     script gives its pages are touched, and only when they were last written
     more than ``_KEEP_DAYS`` days ago; opening a document writes its page anew.
     """
     limit = time.time() - _KEEP_DAYS * 86400
-    try:
-        entries = list(os.scandir(Path(tempfile.gettempdir()) / "md-viewer"))
-    except OSError:  # nothing has been rendered yet
-        return
+    entries: list[os.DirEntry[str]] = []
+    for folder in _own_page_dirs():  # none when nothing has been rendered yet
+        try:
+            entries += os.scandir(folder)
+        except OSError:
+            pass
     for entry in entries:
         try:
             if (_OWN_PAGE_RE.fullmatch(entry.name)
@@ -875,14 +897,32 @@ def main(argv: list[str]) -> int:
 
 
 def _page_dir() -> Path:
-    """The folder of the rendered pages; on a shared /tmp only its owner may look in."""
-    out_dir = Path(tempfile.gettempdir()) / "md-viewer"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    """The folder of the rendered pages; on a shared /tmp only its owner may look in.
+
+    That is ``<temp>/md-viewer``, unless another user of the computer has
+    already taken the name: then it is a folder of this user with a random
+    ending, which later starts find again.
+    """
+    try:
+        (Path(tempfile.gettempdir()) / "md-viewer").mkdir(parents=True, exist_ok=True)
+    except FileExistsError:  # a file or a dangling link
+        pass
+    own = _own_page_dirs()
+    out_dir = own[0] if own else Path(tempfile.mkdtemp(prefix=_SPARE_DIR))
     try:
         out_dir.chmod(0o700)
     except OSError:
         pass
     return out_dir
+
+
+def _write_page(out: Path, html_text: str) -> None:
+    if os.name == "posix":
+        # A new file each time: not one that others may read, nor a link.
+        out.unlink(missing_ok=True)
+    with open(out, "w", encoding="utf-8",
+              opener=lambda path, flags: os.open(path, flags, 0o600)) as page:
+        page.write(html_text)
 
 
 def _open_html(html_text: str, src: Path) -> None:
@@ -893,7 +933,7 @@ def _open_html(html_text: str, src: Path) -> None:
         key = str(src)
     stem = hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:12]
     out = out_dir / f"{stem}.html"
-    out.write_text(html_text, encoding="utf-8")
+    _write_page(out, html_text)
     webbrowser.open(out.as_uri())
 
 
@@ -901,7 +941,7 @@ def _open_message(title: str, detail: str) -> None:
     fake_md = f"# {title}\n\n```\n{detail}\n```"
     out_dir = _page_dir()
     out = out_dir / "_message.html"
-    out.write_text(render_html(fake_md, title, "", "mdedit:"), encoding="utf-8")
+    _write_page(out, render_html(fake_md, title, "", "mdedit:"))
     webbrowser.open(out.as_uri())
 
 
