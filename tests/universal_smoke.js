@@ -273,13 +273,16 @@ async function shape(browser) {
       'xlink:href', 'formaction', 'action', 'javascript:', 'JaVa\tScRiPt:', ' \u0001javascript:', 'data:text/html,',
       'data:image/png;base64,AAAA', 'vbscript:', 'mdedit:', 'http://e.invalid/', 'mdv-toc', 'MDV-x', 'checkbox', '__pwn(1)', 'x',
       'text-align:right', 'position:fixed', 'url(x)'];
+    // a generator whose products stay exact in floating point (a bigger
+    // multiplier loses digits and soon repeats itself)
     let seed = 20240607;
-    const random = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
-    const problems = [];
+    const random = n => { seed = seed * 48271 % 2147483647; return seed % n; };
+    const problems = [], inputs = new Set();
     let cases = 0;
     for (; cases < 4000 && problems.length < 5; cases++) {
       let input = '';
       for (let n = 1 + random(30); n > 0; n--) input += pieces[random(pieces.length)];
+      inputs.add(input);
       for (const el of sanitize(input).querySelectorAll('*')) {
         const why = [];
         if (!tags.includes(el.localName) || el.namespaceURI !== 'http://www.w3.org/1999/xhtml') why.push('element ' + el.localName);
@@ -299,9 +302,9 @@ async function shape(browser) {
         if (why.length) problems.push([input, why]);
       }
     }
-    return { cases, problems };
+    return { cases, distinct: inputs.size, problems };
   });
-  check('the sanitizer keeps its output in shape for arbitrary input', r.cases === 4000 && r.problems.length === 0, r);
+  check('the sanitizer keeps its output in shape for arbitrary input', r.cases === 4000 && r.distinct > 3800 && r.problems.length === 0, r);
   await ctx.close();
 }
 
