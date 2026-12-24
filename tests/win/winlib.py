@@ -5,7 +5,8 @@ Run everything with:  python -m unittest discover -s tests/win
 The launchers are compiled with mcs and run under mono, the .ps1 files run under
 PowerShell 7, with fake programs on PATH and no registry. Tools are looked up on
 PATH or in the MCS / MONO / PWSH environment variables; tests whose tool is
-missing are reported as skipped.
+missing are reported as skipped, or stop the run when MEOWD_REQUIRE_TOOLS is set
+(for CI, where a mostly skipped run must not count as a pass).
 """
 import os
 import shutil
@@ -17,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 MCS = os.environ.get("MCS") or shutil.which("mcs")
 MONO = os.environ.get("MONO") or shutil.which("mono")
 PWSH = os.environ.get("PWSH") or shutil.which("pwsh")
+if os.environ.get("MEOWD_REQUIRE_TOOLS") and not (MCS and MONO and PWSH):
+    raise RuntimeError(f"missing test tools: mcs={MCS} mono={MONO} pwsh={PWSH}")
 
 
 def compile_cs(source: str, out: Path) -> None:

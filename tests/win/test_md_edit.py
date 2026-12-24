@@ -5,6 +5,7 @@ Under mono on Linux ``C:\\notes\\a.md`` is an ordinary file name in the current
 folder, which is enough to run the real program end to end.
 """
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +13,17 @@ from pathlib import Path
 from urllib.parse import quote
 
 from winlib import MCS, MONO, ROOT, compile_cs, fake_program, read_log
+
+
+class NoShell(unittest.TestCase):
+    def test_programs_are_started_without_the_shell(self):
+        # mono behaves the same either way, so this can only look at the source.
+        for source in ("md_edit.cs", "launcher.cs"):
+            with self.subTest(source=source):
+                code = (ROOT / source).read_text(encoding="utf-8")
+                starts = code.count("new ProcessStartInfo")
+                self.assertEqual(re.findall(r"UseShellExecute = (\w+)", code), ["false"] * starts)
+                self.assertEqual(code.count("Process.Start("), starts)
 
 
 @unittest.skipUnless(MCS and MONO and os.name == "posix", "needs mcs and mono")
