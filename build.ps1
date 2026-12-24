@@ -15,7 +15,7 @@ if (-not (Test-Path $csc)) { throw "csc.exe (.NET Framework) 를 찾을 수 없�
 $ico = Join-Path $PSScriptRoot 'icon.ico'
 
 function Build([string]$src, [string]$out, [bool]$withIcon) {
-    $args = @('/nologo', '/target:winexe', "/out:$out")
+    $args = @('/nologo', '/codepage:65001', '/target:winexe', "/out:$out")
     if ($withIcon -and (Test-Path $ico)) { $args += "/win32icon:$ico" }
     $args += $src
     & $csc @args

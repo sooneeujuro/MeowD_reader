@@ -38,7 +38,7 @@ def fake_program(path: Path, log: Path) -> None:
 
 def read_log(log: Path, expect_line: bool) -> list:
     """Launched programs are detached, so wait a moment for their log line."""
-    deadline = time.time() + (10 if expect_line else 1)
+    deadline = time.time() + (10 if expect_line else 0.5)
     while time.time() < deadline:
         if log.exists() and log.read_text(encoding="utf-8").endswith("\n"):
             break
