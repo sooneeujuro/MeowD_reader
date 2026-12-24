@@ -124,11 +124,28 @@ def test_dollar_amounts_and_escaped_dollars_are_not_math():
         "file_name costs $3 and other_file costs $4 today\n\n"
         "price \\$5 and x_1 then \\$6\n\n"
         "from $5 to $x_1$ at most\n\n"
-        "spaced $ a_b $ and trailing $c_d$5\n")
+        "a space on one side $a_b $ or $ c_d$, a digit behind $e_f$5 or $ g_h $5\n")
     assert "<p>file_name costs $3 and other_file costs $4 today</p>" in body
     assert "price $5 and x_1 then $6" in text_of(body).splitlines()
     assert r"<p>from $5 to \(x_1\) at most</p>" in body  # the amount does not use up the formula's dollar
-    assert "<p>spaced $ a_b $ and trailing $c_d$5</p>" in body
+    assert "<p>a space on one side $a_b $ or $ c_d$, a digit behind $e_f$5 or $ g_h $5</p>" in body
+
+
+def test_inline_math_may_have_a_space_inside_both_dollars():
+    # "$ \sigma^2 $" is how document converters write a formula
+    _, body, _ = render(
+        "효과 $ \\alpha_{i} * \\beta_{j} * F_{ST} $ 는 $ \\sigma^2 $ 이고 $x_1$ 이다.\n\n"
+        "A converter writes $ \\mathrm { D } _ { S T } $, tabs count too: $\t\\mu_1\t$.\n\n"
+        "`$ c_d $` and <span title=\"$ e_f $\">g</span>\n")
+    assert r"<p>효과 \(\alpha_{i} * \beta_{j} * F_{ST}\) 는 \(\sigma^2\) 이고 \(x_1\) 이다.</p>" in body
+    assert r"<p>A converter writes \(\mathrm { D } _ { S T }\), tabs count too: \(\mu_1\).</p>" in body
+    assert "<code>$ c_d $</code>" in body and 'title="$ e_f $"' in body  # as typed where it is not math
+    _, stash = md_view._protect_math("$ \\sigma^2 $")
+    assert stash.math == [("$ \\sigma^2 $", r"\(\sigma^2\)")]
+    # such a pair that does not look like math is still a pair: its closing
+    # dollar does not open a formula with the next one
+    _, body, _ = render("The $ p $-value ($ q _ { 1 } $) and $ n $ samples of size_class $ K $.\n")
+    assert r"<p>The $ p $-value (\(q _ { 1 }\)) and $ n $ samples of size_class $ K $.</p>" in body
 
 
 def test_escaped_dollars_cannot_pair_up_as_a_delimiter():
@@ -202,7 +219,7 @@ def test_no_stand_in_for_math_is_left_in_a_page():
     page, body, toc = render((FIXTURES / "math.md").read_text(encoding="utf-8"))
     assert not re.search(r"[A-Z]{16}[CDM][a-j]*Z", page)
     assert "MJSTASHM0END 는 그대로 둔다" in body
-    assert body.count("\\(") == 4 and body.count("\\[") == 1 and toc.count("\\(") == 1
+    assert body.count("\\(") == 5 and body.count("\\[") == 1 and toc.count("\\(") == 1
 
 
 # --- what a document may bring along ---------------------------------------------

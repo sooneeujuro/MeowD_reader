@@ -280,7 +280,7 @@ async function extensions(browser, tmp) {
 // Math is typeset in running text and left as typed in code, addresses and attributes.
 async function math(browser, tmp) {
   const { ctx, page, seen, url } = await open(browser, render(tmp, path.join(FIXTURES, 'math.md')));
-  await page.waitForFunction(() => document.querySelectorAll('mjx-container').length >= 6, null, { timeout: 20000 }).catch(() => {});
+  await page.waitForFunction(() => document.querySelectorAll('mjx-container').length >= 7, null, { timeout: 20000 }).catch(() => {});
   const r = await page.evaluate(() => {
     const body = document.querySelector('.md-body');
     return {
@@ -297,7 +297,9 @@ async function math(browser, tmp) {
       standIns: /[A-Z]{16}[CDM][a-j]*Z/.test(document.documentElement.outerHTML),
     };
   });
-  check('formulas in text and in a heading are typeset', r.formulas.join() === '5,1', r.formulas);
+  check('formulas in text and in a heading are typeset', r.formulas.join() === '6,1', r.formulas);
+  check('a formula with a space inside both dollars is typeset, one with a space inside one is not',
+    r.text.includes('띄어 쓴 수식') && !r.text.includes('$ F') && r.text.includes('한쪽만 띄어 쓴 $a_b $ 는 수식이 아니다.'), r.text.slice(0, 300));
   check('dollars in code stay as typed',
     r.code.join('|') === '$c_d$|$e_f$ ` 백틱|$g_h$|```\n$i_j$\n```|indented $m_n$ code\ncost=\\$5|$o_p$', r.code);
   check('dollars in an address and in an attribute stay as typed',

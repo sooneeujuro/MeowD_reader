@@ -497,9 +497,12 @@ _MJ_ICODE = re.compile(
 # "\$" is a dollar sign, not a delimiter (the backslash itself not escaped).
 _MJ_ESCAPED_DOLLAR = re.compile(r"(?<!\\)((?:\\\\)*)\\\$")
 _MJ_DISPLAY = re.compile(r"\$\$(.+?)\$\$", re.S)
-# Inline math has no space just inside the dollars and no digit right after
-# the closing one, as in Pandoc: "$x_1$" is math, "$3 for a_b and $4" is not.
-_MJ_INLINE = re.compile(r"\$(?!\s)([^\$\n]+?)(?<!\s)\$(?!\d)")
+# Inline math has no space just inside the dollars, or one inside both (the
+# "$ \sigma^2 $" that document converters write), and no digit right after
+# the closing one: "$x_1$" is math, "$3 for a_b and $4" is not. A space
+# inside one dollar only is the mark of such an amount.
+_MJ_INLINE = re.compile(
+    r"\$((?!\s)[^\$\n]+?(?<!\s)|(?=\s)[^\$\n]+?(?<=\s))\$(?!\d)")
 # Corpus markdown sometimes embeds cross-reference links / HTML inside math,
 # e.g. ``$1.38 \times [10](#block-5-0)^{-6}$`` (the ``#`` then crashes TeX with
 # "macro parameter character #"). Strip those, escape any stray #/%, and only
