@@ -40,3 +40,18 @@ def test_the_policy_allows_no_other_inline_script_and_no_other_host():
     assert "<script" not in head and "<link" not in head
     markup = re.sub(r"<script>.*?</script>", "", page, flags=re.S)
     assert not re.search(r"\son[a-z]+\s*=", markup) and "javascript:" not in markup
+
+
+def test_mathjax_is_asked_for_by_the_script_alone_and_pinned_to_the_bundled_file():
+    page, policy = page_and_policy()
+    # nothing is fetched when the page opens: the markup names no address on the network
+    markup = re.sub(r"<script>.*?</script>", "", page, flags=re.S)
+    assert not re.search(r"""<(?:script|link|img)\b[^>]*\s(?:src|href)=["']?(?:https?:)?//""", markup)
+    # the one address the script asks for is in the one release the policy allows ...
+    address = re.search(r"const MATHJAX_URL='([^']*)'", page).group(1)
+    assert re.fullmatch(r"https://cdn\.jsdelivr\.net/npm/mathjax@\d+\.\d+\.\d+/es5/tex-svg\.js", address)
+    assert [s for s in policy["script-src"].split() if "//" in s] == [address.rsplit("/", 1)[0] + "/"]
+    # ... and its content has to be that of the copy in vendor/
+    bundle = (PAGE.parent.parent / "vendor" / "tex-svg.js").read_bytes()
+    digest = base64.b64encode(hashlib.sha384(bundle).digest()).decode()
+    assert f"const MATHJAX_INTEGRITY='sha384-{digest}'" in page

@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-i/dCGmYBctNnklZhf9fGlcXLHOSuvW3fIIy0PwRjZFk=' https://cdn.jsdelivr.net/npm/mathjax@3/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-tirV0N1iAWjoEzxmvvJh6kuH6yIQPWBgX4Mlohfu3Zs=' https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeowD reader</title>
 <style>
@@ -70,8 +70,9 @@ body.dragging .drop{border-color:var(--accent);color:var(--fg)}
 .md table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}
 .md th,.md td{border:1px solid var(--border);padding:6px 13px}.md tr:nth-child(2n){background:var(--stripe)}
 .md img{max-width:100%}
+.mathnote{max-width:1140px;margin:0 auto;padding:10px 24px 0;color:var(--muted);font-size:13px}
 .md .noimg{display:inline-block;padding:.1em .6em;border:1px dashed var(--border);border-radius:6px;color:var(--muted);font-size:.9em}
-@media print{.toolbar,.toc{display:none}.layout{display:block;padding:0;max-width:none}.md{max-width:none;padding:0}}
+@media print{.toolbar,.toc,.mathnote{display:none}.layout{display:block;padding:0;max-width:none}.md{max-width:none;padding:0}}
 </style>
 </head>
 <body class="no-toc">
@@ -84,6 +85,7 @@ body.dragging .drop{border-color:var(--accent);color:var(--fg)}
   <button class="btn" type="button" id="mdv-toc-btn">목차</button>
   <button class="btn" type="button" id="mdv-theme-btn">&#9681; 테마</button>
 </div>
+<div class="mathnote" id="mdv-mathnote" role="status" hidden></div>
 <div class="layout">
   <nav class="toc" id="mdv-toc"></nav>
   <main class="md" id="mdv-body">
@@ -92,7 +94,7 @@ body.dragging .drop{border-color:var(--accent);color:var(--fg)}
       <h1>MeowD reader</h1>
       <p><b>.md 파일을 여기에 끌어다 놓거나</b></p>
       <p>위 <b>파일 열기</b> 버튼으로 선택하세요.</p>
-      <p style="font-size:13px;margin-top:1.4em">설치 불필요 · 오프라인 · 어떤 기기든 (폰·맥·PC)</p>
+      <p style="font-size:13px;margin-top:1.4em">설치 불필요 · 오프라인(수식 표시만 인터넷 필요) · 어떤 기기든 (폰·맥·PC)</p>
     </div>
   </main>
 </div>
@@ -106,7 +108,8 @@ window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['$$','$$'],['\\[',
   // choosing only show their content
   macros:{mmlToken:['\\mdvToken',1],mdvToken:['{#2}',2,''],href:['{#2}',2],class:['{#2}',2],
     cssId:['{#2}',2],style:['{#2}',2],bbox:['{#2}',2,'']}},
-  options:{skipHtmlTags:['script','noscript','style','textarea','pre','code','kbd','samp','tt']},svg:{fontCache:'global'}};
+  options:{skipHtmlTags:['script','noscript','style','textarea','pre','code','kbd','samp','tt']},svg:{fontCache:'global'},
+  startup:{typeset:false}}; // the page says when (see needMath)
 const root=document.documentElement;
 try{const t=localStorage.getItem('meowd-theme');if(t)root.setAttribute('data-theme',t);}catch(e){}
 function toggleTheme(){const c=root.getAttribute('data-theme');
@@ -322,6 +325,51 @@ function protectMath(text){
   // (an indented block, raw <pre>) or in an attribute is put right by sanitize().
   return {text:stash.resolve(masked,true,true),stash:stash};
 }
+// --- formulas are drawn by MathJax, which comes from the network ---
+// It is asked for the first time a document has a formula, not before: this
+// one file of this one release, whose content the integrity value pins (it
+// is that of vendor/tex-svg.js, the copy the installed viewer uses). Until
+// it is there, and when it cannot be had, formulas stay readable as TeX.
+const MATHJAX_URL='https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js';
+const MATHJAX_INTEGRITY='sha384-KKWa9jJ1MZvssLeOoXG6FiOAZfAgmzsIIfw8BXwI9+kYm0lPCbC6yTQPBC00F1/L';
+const MATH_LOADING='수식 표시기를 불러오는 중입니다. 그동안 수식은 TeX 원문으로 보입니다.';
+const MATH_FAILED='수식 표시기를 불러오지 못해 수식을 TeX 원문으로 보여 줍니다 (인터넷 연결이 필요합니다).';
+const MATH_PARTLY='수식 명령 일부는 추가 파일을 불러오지 못해 입력한 그대로 보일 수 있습니다. 인터넷에 연결한 뒤 페이지를 새로 고치면 다시 불러옵니다.';
+// MathJax fetches the file for a command such as \boldsymbol or \cancel when
+// it first meets one. When that file does not come, typesetting stops for the
+// whole document; asked again, MathJax goes on without that file (and does
+// not ask for it again while the page stays open). So it is asked again, once
+// for each such file a document can be waiting for.
+const MATH_TRIES=40;
+let mathjax='',mathPartly=false; // '' (not asked for), 'loading', 'ready' or 'failed'; did a file for a command not come
+let wantsMath=false,opened=0; // has the document on show a formula; which document that is
+function mathNote(text){const note=document.getElementById('mdv-mathnote');note.textContent=text;note.hidden=!text;}
+function typesetMath(tries){
+  if(!wantsMath)return;
+  const doc=opened;
+  // forget the document shown before: its equation labels and numbers
+  // would clash with the same ones when a file is opened again
+  MathJax.typesetClear();MathJax.texReset();
+  MathJax.typesetPromise([document.getElementById('mdv-body'),document.getElementById('mdv-toc')]).then(
+    ()=>{if(doc===opened)mathNote(mathPartly?MATH_PARTLY:'');},
+    ()=>{mathPartly=true;
+      if(doc!==opened)return;
+      if(tries<MATH_TRIES)typesetMath(tries+1);else mathNote(MATH_FAILED);});
+}
+function needMath(){
+  if(mathjax==='ready'){typesetMath(1);return;}
+  mathNote(MATH_LOADING);
+  if(mathjax==='loading')return;
+  mathjax='loading';
+  const script=document.createElement('script');
+  const failed=()=>{mathjax='failed';script.remove();if(wantsMath)mathNote(MATH_FAILED);}; // asked for again with the next document
+  script.onerror=failed;
+  script.onload=()=>{
+    const started=window.MathJax&&MathJax.startup&&MathJax.startup.promise;
+    if(started)started.then(()=>{mathjax='ready';mathNote('');typesetMath(1);},failed);else failed();};
+  script.integrity=MATHJAX_INTEGRITY;script.crossOrigin='anonymous';script.async=true;script.src=MATHJAX_URL;
+  document.head.appendChild(script);
+}
 function render(text,name){
   var b=document.getElementById('mdv-body'),shown=null,hasMath=false;
   text=text.replace(/\r\n?/g,'\n');
@@ -335,11 +383,8 @@ function render(text,name){
   document.getElementById('mdv-fname').textContent=name||'';
   document.body.classList.add('loaded');buildToc();window.scrollTo(0,0);
   // after the contents list was built: its entries are headings, formulas included
-  if(shown&&hasMath&&window.MathJax&&MathJax.typesetPromise){
-    // forget the document shown before: its equation labels and numbers
-    // would clash with the same ones when a file is opened again
-    MathJax.typesetClear();MathJax.texReset();
-    MathJax.typesetPromise([b,document.getElementById('mdv-toc')]).catch(function(){});}
+  wantsMath=!!shown&&hasMath;opened++;mathNote('');
+  if(wantsMath)needMath();
 }
 function readFile(f){if(!f)return;const r=new FileReader();r.onload=e=>render(e.target.result,f.name);r.readAsText(f,'utf-8');}
 document.getElementById('mdv-file').addEventListener('change',e=>readFile(e.target.files[0]));
@@ -348,6 +393,5 @@ window.addEventListener('dragleave',e=>{if(e.relatedTarget===null)document.body.
 window.addEventListener('drop',e=>{e.preventDefault();document.body.classList.remove('dragging');
   if(e.dataTransfer.files&&e.dataTransfer.files.length)readFile(e.dataTransfer.files[0]);});
 </script>
-<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js" async></script>
 </body>
 </html>

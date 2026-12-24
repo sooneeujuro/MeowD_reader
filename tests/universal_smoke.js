@@ -18,7 +18,8 @@ const ROOT = path.resolve(__dirname, '..');
 const FIXTURES = path.join(__dirname, 'fixtures');
 const VIEWER = path.join(ROOT, 'universal', 'md-viewer.html');
 const MATHJAX = path.join(ROOT, 'vendor', 'tex-svg.js');
-const MATHJAX_URL = /^https:\/\/cdn\.jsdelivr\.net\/npm\/mathjax@3[^/]*\/es5\/tex-svg\.js$/;
+const MATHJAX_URL = /^https:\/\/cdn\.jsdelivr\.net\/npm\/mathjax@3\.2\.2\/es5\/tex-svg\.js$/;
+const MATHJAX_FILES = 'https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/';
 
 let failed = 0;
 function check(name, ok, detail) {
@@ -28,16 +29,22 @@ function check(name, ok, detail) {
 
 // Open the viewer. With `online` the request for MathJax is answered from
 // vendor/, every other request is refused; `seen` records what happened.
+// `net` says the same in more detail and may change while the page is open:
+// mathjax 'offline', 'vendor' or 'changed' (other content at that address),
+// and a delay in milliseconds.
 async function open(browser, opts) {
   opts = opts || {};
   const ctx = await browser.newContext({ viewport: { width: 1100, height: 500 } });
   const seen = { requests: [], errors: [], fired: new Set(), blocked: [], images: [] };
-  await ctx.route(/^https?:/, route => {
+  const net = opts.net || { mathjax: opts.online ? 'vendor' : 'offline' };
+  await ctx.route(/^https?:/, async route => {
     const url = route.request().url();
     seen.requests.push(url);
-    if (opts.online && MATHJAX_URL.test(url))
-      return route.fulfill({ path: MATHJAX, contentType: 'application/javascript', headers: { 'access-control-allow-origin': '*' } });
-    return route.abort();
+    if (!MATHJAX_URL.test(url) || net.mathjax === 'offline') return route.abort();
+    if (net.delay) await new Promise(done => setTimeout(done, net.delay));
+    let body = fs.readFileSync(MATHJAX);
+    if (net.mathjax === 'changed') body = body.toString('utf8') + '\nwindow.__changed=1;';
+    return route.fulfill({ body, contentType: 'application/javascript', headers: { 'access-control-allow-origin': '*' } });
   });
   // tests/fixtures/hostile.md calls __pwn('name') from everything that should not run
   await ctx.exposeBinding('__pwn', (source, name) => { seen.fired.add(String(name)); });
@@ -126,7 +133,7 @@ const leftovers = page => page.evaluate(() => {
     entityTitle: __dom.all('main p[title]').map(p => p.title),
     toolbars: __dom.all('.toolbar').length,
     bodies: __dom.all('main').length,
-    outside: __dom.all('body > *').filter(el => !Element.prototype.matches.call(el, '.toolbar, .layout, script, svg#MJX-SVG-global-cache')).map(__dom.tag),
+    outside: __dom.all('body > *').filter(el => !Element.prototype.matches.call(el, '.toolbar, #mdv-mathnote, .layout, script, svg#MJX-SVG-global-cache')).map(__dom.tag),
     ownIds: __dom.all('main [id^="mdv-"], nav.toc [id^="mdv-"]').map(el => el.getAttribute('id')),
     fileColour: getComputedStyle(__dom.all('.fname')[0]).color,
     boxPosition: box ? getComputedStyle(box).position : 'missing',
@@ -502,6 +509,79 @@ async function math(browser, tmp) {
   await ctx.close();
 }
 
+// MathJax is the one thing the viewer needs the network for. It is asked for
+// when a document has a formula; without it the formulas stay readable.
+async function network(browser, tmp) {
+  const plain = path.join(tmp, 'plain.md');
+  fs.writeFileSync(plain, '# Plain\n\nNo formula here, only a price of $5.\n');
+  const mathFile = path.join(FIXTURES, 'math.md');
+  const state = page => page.evaluate(() => {
+    const note = document.getElementById('mdv-mathnote');
+    return {
+      formulas: document.querySelectorAll('main mjx-container').length,
+      tex: (document.querySelector('main').innerText.match(/\\\(|\\\[/g) || []).length,
+      note: note && !note.hidden && note.getBoundingClientRect().height > 0 ? note.textContent : '',
+    };
+  });
+
+  // no network at all
+  const net = { mathjax: 'offline' };
+  let { ctx, page, seen } = await open(browser, { net });
+  await load(page, plain);
+  check('nothing is asked of the network until a document has a formula', seen.requests.length === 0, seen.requests);
+  await load(page, mathFile);
+  await page.waitForTimeout(600);
+  let s = await state(page);
+  check('without MathJax the formulas stay readable as TeX', s.formulas === 0 && s.tex === 5
+    && await page.evaluate(() => document.querySelector('main').innerText.includes('\\(a_1 < b_2 > c_3\\)')), s);
+  check('a note says that the formulas could not be typeset', s.note.includes('인터넷'), s);
+  await page.click('#mdv-theme-btn');
+  const usable = await page.evaluate(() => [document.documentElement.getAttribute('data-theme'), document.querySelectorAll('nav.toc a').length > 0]);
+  check('the rest of the page works without MathJax', usable[0] === 'dark' && usable[1] && seen.errors.length === 0, [usable, seen.errors]);
+  await page.setInputFiles('input[type=file]', []);
+  await load(page, plain);
+  s = await state(page);
+  check('the note goes away with a document that has no formula', s.note === '' && seen.requests.length === 1, [s, seen.requests]);
+  // the network is back: the next document with a formula asks again
+  net.mathjax = 'vendor';
+  await load(page, mathFile, 5);
+  s = await state(page);
+  check('MathJax is asked for again with the next document', s.formulas === 5 && s.note === '' && seen.requests.length === 2, [s, seen.requests]);
+  await ctx.close();
+
+  // a slow network: readable at once, typeset when MathJax has come
+  ({ ctx, page, seen } = await open(browser, { net: { mathjax: 'vendor', delay: 1500 } }));
+  await load(page, mathFile);
+  const early = await state(page);
+  await page.waitForFunction(() => document.querySelectorAll('main mjx-container').length >= 5, null, { timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(300);
+  const late = await state(page);
+  check('while MathJax is on its way the formulas are readable and a note says so',
+    early.formulas === 0 && early.tex === 5 && early.note !== '' && late.formulas === 5 && late.note === '', [early, late]);
+  await ctx.close();
+
+  // the address answers with something else than the pinned file
+  ({ ctx, page, seen } = await open(browser, { net: { mathjax: 'changed' } }));
+  await load(page, mathFile);
+  await page.waitForTimeout(1500);
+  s = await state(page);
+  const ran = await page.evaluate(() => [typeof window.__changed, typeof (window.MathJax || {}).version]);
+  check('a file that is not the pinned MathJax is not run', ran[0] === 'undefined' && ran[1] === 'undefined'
+    && s.formulas === 0 && s.tex === 5 && s.note !== '', [ran, s]);
+  await ctx.close();
+
+  // MathJax is there, the files it fetches for single commands are not
+  ({ ctx, page, seen } = await open(browser, { online: true }));
+  await load(page, path.join(FIXTURES, 'extensions.md'), 7);
+  s = await state(page);
+  const parts = seen.requests.filter(u => !MATHJAX_URL.test(u));
+  check('when the file for a command does not come the other formulas are still typeset',
+    s.formulas === 7 && s.tex === 0 && s.note !== '' && parts.length > 0, [s, seen.requests]);
+  check('MathJax fetches such files from its own release only',
+    parts.every(u => u.startsWith(MATHJAX_FILES)), seen.requests);
+  await ctx.close();
+}
+
 // The name of the opened file is text too.
 async function fileName(browser, tmp) {
   const name = "<img src=missing-fn.png onerror=__pwn('file-name')>.md";
@@ -529,6 +609,7 @@ async function fileName(browser, tmp) {
     await tasks(browser);
     await shape(browser);
     await math(browser, tmp);
+    await network(browser, tmp);
     await fileName(browser, tmp);
   } finally {
     await browser.close();
