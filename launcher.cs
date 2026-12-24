@@ -7,10 +7,15 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 internal static class MdViewLauncher
 {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -18,53 +23,52 @@ internal static class MdViewLauncher
             Assembly.GetExecutingAssembly().Location);
         string script = Path.Combine(exeDir, "md_view.py");
 
-        // Prefer the windowless launchers so no console window flashes.
+        var sb = new StringBuilder(Quote(script));
+        foreach (string a in args) { sb.Append(' ').Append(Quote(a)); }
+
+        // Prefer the windowless launchers so no console window flashes. The
+        // bare names are resolved via PATH; whichever starts first wins.
         string[] candidates =
         {
-            @"C:\Windows\pyw.exe",   // py launcher (windowless), standard python.org install
-            "pythonw.exe",            // resolved via PATH
-            "pyw.exe",
+            @"C:\Windows\pyw.exe",   // py launcher (windowless), all-users python.org install
+            "pythonw.exe",
+            "pyw.exe",               // py launcher of a per-user install
         };
-
-        string launcher = null;
-        foreach (string c in candidates)
+        foreach (string launcher in candidates)
         {
-            if (c.IndexOf('\\') >= 0)
+            if (launcher.IndexOf('\\') >= 0 && !File.Exists(launcher)) { continue; }
+            try
             {
-                if (File.Exists(c)) { launcher = c; break; }
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = launcher,
+                    Arguments = sb.ToString(),
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = exeDir,
+                });
+                return 0;
             }
-            else
-            {
-                launcher = c; // resolved via PATH by CreateProcess
-                break;
-            }
-        }
-        if (launcher == null) { launcher = "pythonw.exe"; }
-
-        var sb = new StringBuilder();
-        sb.Append('"').Append(script).Append('"');
-        foreach (string a in args)
-        {
-            sb.Append(" \"").Append(a).Append('"');
+            catch (Exception) { }   // not installed: try the next one
         }
 
-        var psi = new ProcessStartInfo
-        {
-            FileName = launcher,
-            Arguments = sb.ToString(),
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = exeDir,
-        };
+        Notify("Python 을 찾지 못해 파일을 열 수 없습니다.\n" +
+               "python.org 에서 Python 3 를 설치한 뒤 다시 열어주세요 (pyw.exe / pythonw.exe 필요).");
+        return 1;
+    }
 
-        try
-        {
-            Process.Start(psi);
-        }
-        catch (Exception)
-        {
-            return 1;
-        }
-        return 0;
+    // Backslashes before a closing quote must be doubled, or "C:\dir\" would
+    // swallow the rest of the command line.
+    private static string Quote(string arg)
+    {
+        return "\"" + Regex.Replace(arg, @"(\\*)(""|\z)",
+            m => m.Groups[1].Value + m.Groups[1].Value + (m.Groups[2].Length > 0 ? "\\\"" : "")) + "\"";
+    }
+
+    private static void Notify(string message)
+    {
+        const uint iconWarning = 0x30;
+        try { MessageBoxW(IntPtr.Zero, message, "MeowD reader", iconWarning); }
+        catch (Exception) { Console.Error.WriteLine(message); }
     }
 }
