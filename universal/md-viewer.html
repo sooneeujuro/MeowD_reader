@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-tt4agmZc09v8dtqCZMXfLfhZedKg+2bzOp590vLCUBY=' https://cdn.jsdelivr.net/npm/mathjax@3/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-22ad5Hrh1ijQhDWTlgXQITN+/vc4ZogQU8dGMN8LVrY=' https://cdn.jsdelivr.net/npm/mathjax@3/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeowD reader</title>
 <style>
@@ -213,6 +213,10 @@ function copyAllowed(from,to,math,verbatim){
     for(const name in seen){const kept=cleanAttribute(tag,name,seen[name]);
       if(kept!==null)el.setAttribute(name,kept);}
     to.appendChild(el);copyAllowed(node,el,math,verbatim||tag in VERBATIM_TAGS);
+    if(tag==='li'){ // marked gives a task item its checkbox but no class to style it by
+      let first=el.firstChild;
+      if(first&&first.localName==='p')first=first.firstChild; // items with blank lines between them
+      if(first&&first.localName==='input')el.classList.add('task-list-item');}
   }
 }
 function sanitize(html,math){

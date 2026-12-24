@@ -253,6 +253,27 @@ async function formatting(browser, tmp) {
   await ctx.close();
 }
 
+// Task list items are checkboxes without a list bullet, also when blank lines
+// separate the items.
+async function tasks(browser) {
+  const { ctx, page } = await open(browser);
+  await load(page, path.join(FIXTURES, 'tasks.md'));
+  const r = await page.evaluate(() => {
+    const items = [...document.querySelectorAll('main li')].filter(li => li.querySelector(':scope > input, :scope > p:first-child > input'));
+    return {
+      boxes: items.filter(li => li.querySelector('input[type=checkbox][disabled]')).length,
+      checked: document.querySelectorAll('main li input:checked').length,
+      bullets: items.map(li => getComputedStyle(li).listStyleType).filter(s => s !== 'none'),
+      plain: [...document.querySelectorAll('main li')].filter(li => !items.includes(li)).map(li => getComputedStyle(li).listStyleType),
+      text: document.querySelector('main').innerText,
+    };
+  });
+  check('tight, loose and numbered task items all get a checkbox', r.boxes === 6 && r.checked === 2, r);
+  check('task items have no list bullet, other items keep theirs', r.bullets.length === 0 && r.plain.join() === 'disc,disc', [r.bullets, r.plain]);
+  check('no "[ ]" marker is left in the text', !/\[[ xX]\]/.test(r.text), r.text);
+  await ctx.close();
+}
+
 // Whatever goes into the sanitizer, what comes out has to keep its shape. The
 // browser is the judge: it says which elements and attributes exist afterwards
 // and how it reads each address.
@@ -407,6 +428,7 @@ async function fileName(browser, tmp) {
   try {
     await hostile(browser, tmp);
     await formatting(browser, tmp);
+    await tasks(browser);
     await shape(browser);
     await math(browser, tmp);
     await fileName(browser, tmp);
