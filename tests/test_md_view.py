@@ -284,6 +284,12 @@ def test_tex_commands_that_set_attributes_only_show_their_content():
         assert re.search(rf"\b{name}:\[", macros), name
 
 
+def test_tex_packages_that_would_fetch_more_files_are_off():
+    # only one MathJax file is bundled; a load that cannot succeed used to stop
+    # typesetting for the whole page (the browser side is in native_smoke.js)
+    assert "packages:{'[-]':['require','autoload']}" in md_view._MJ_CONFIG
+
+
 # --- reading the file -----------------------------------------------------------
 
 def test_utf8_bom_is_dropped_so_the_first_line_stays_a_heading():

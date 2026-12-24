@@ -581,9 +581,16 @@ MATHJAX_URI = _MJ_VENDOR.as_uri() if _MJ_VENDOR.exists() else None
 # \mmlToken, \href, \class, \cssId, \style and \bbox put attributes of the
 # author's choosing (links, styles, ids) on the typeset formula. They are
 # redefined to show their content only.
+#
+# Only this one file of MathJax is bundled, so there is no extension to fetch
+# for \require{..} or for a command of an extension (\boldsymbol, \color,
+# \cancel, \ce ...). With the two loader packages left on, the failed load
+# stopped typesetting for the whole page; without them such a command is shown
+# as it was written and every other formula is still typeset.
 _MJ_CONFIG = (
     r"""window.MathJax={tex:{inlineMath:[['\\(','\\)']],"""
     r"""displayMath:[['$$','$$'],['\\[','\\]']],"""
+    r"""packages:{'[-]':['require','autoload']},"""
     r"""macros:{mmlToken:['\\mdvToken',1],mdvToken:['{#2}',2,''],href:['{#2}',2],"""
     r"""class:['{#2}',2],cssId:['{#2}',2],style:['{#2}',2],bbox:['{#2}',2,'']}},"""
     r"""options:{skipHtmlTags:['script','noscript','style','textarea','pre','code']},"""

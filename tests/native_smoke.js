@@ -260,6 +260,21 @@ async function formatting(browser, tmp) {
   await ctx.close();
 }
 
+// Commands of TeX extensions that are not bundled (\\boldsymbol, \\color,
+// \\cancel, \\require) must not stop the other formulas from being typeset.
+async function extensions(browser, tmp) {
+  const { ctx, page, seen } = await open(browser, render(tmp, path.join(FIXTURES, 'extensions.md')));
+  await page.waitForFunction(() => document.querySelectorAll('mjx-container').length === 7, null, { timeout: 20000 }).catch(() => {});
+  const r = await page.evaluate(() => ({
+    formulas: document.querySelectorAll('.md-body mjx-container').length,
+    text: document.querySelector('.md-body').innerText,
+  }));
+  check('formulas are typeset although some use an extension that is not bundled', r.formulas === 7, r);
+  check('the unavailable command is shown as it was written', r.text.includes('\\boldsymbol') && !r.text.includes('\\('), r.text);
+  check('no script errors and nothing blocked while typesetting', seen.errors.length === 0 && seen.blocked.length === 0, [seen.errors, seen.blocked]);
+  await ctx.close();
+}
+
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mdv-smoke-'));
   const browser = await chromium.launch();
@@ -268,6 +283,7 @@ async function formatting(browser, tmp) {
     await tasks(browser, tmp);
     await hostile(browser, tmp);
     await formatting(browser, tmp);
+    await extensions(browser, tmp);
   } finally {
     await browser.close();
     fs.rmSync(tmp, { recursive: true, force: true });
