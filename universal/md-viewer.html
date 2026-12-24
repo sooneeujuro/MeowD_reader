@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-/pwx/9d75BePlmWIHo4Lww7ArA8YbsjTLkqpwn/tCq4=' https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-L55UOKNjb3+hJ2RDjM1cBlWyyiAht9fplQT+WOBwTlM=' https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeowD reader</title>
 <style>
@@ -270,7 +270,17 @@ function sanitize(html,math){
 // --- math: $..$ and $$..$$ are lifted out before Markdown can mangle them ---
 // Corpus markdown sometimes has links or tags inside math (they crash TeX), so
 // those are stripped, and a span only counts as math when it looks like math.
-function cleanMathLinks(s){return s.replace(/\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/<\/?[a-zA-Z][^>]*>/g,'');} // a tag, not "a < b > c"
+const MATH_TAG=/<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)((?:\s+[^\s"'<>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>/g;
+function cleanMathLinks(s){
+  s=s.replace(/\[([^\]]*)\]\([^)]*\)/g,'$1');
+  const closed=new Set();for(const m of s.matchAll(MATH_TAG))if(m[1])closed.add(m[2].toLowerCase());
+  // "x<y, z>0" is an inequality, not a tag, and what looks like an opening tag
+  // may be "a<b>c": it takes a closing tag or a quoted attribute to tell (or
+  // a tag that has no end).
+  return s.replace(MATH_TAG,(whole,slash,name,attributes)=>{
+    name=name.toLowerCase();
+    return slash||closed.has(name)||/^(?:br|hr|img|wbr)$/.test(name)||/["']/.test(attributes)?'':whole;});
+}
 function looksMath(s){return s.indexOf('\\')>=0||s.indexOf('^')>=0||s.indexOf('_')>=0;}
 function finalizeMath(s){return s.replace(/\\?[#%]/g,m=>m.length===2?m:'\\'+m).trim();}
 // The math lifted out of one document and the tokens standing in for it. A
