@@ -612,8 +612,13 @@ def _protect_math(text: str) -> tuple[str, _MathStash]:
                            opening + _finalize_math(inner) + closing))
         return stash.token("M", len(stash.math) - 1)
 
-    masked = _MJ_FENCE.sub(mask_code, text)
-    masked = _MJ_ICODE.sub(mask_code, masked)
+    # A fenced block ends the paragraph before it, so a code span is looked
+    # for on either side of it and never across it.
+    pieces, last = [], 0
+    for fence in _MJ_FENCE.finditer(text):
+        pieces += [_MJ_ICODE.sub(mask_code, text[last:fence.start()]), mask_code(fence)]
+        last = fence.end()
+    masked = "".join(pieces) + _MJ_ICODE.sub(mask_code, text[last:])
     masked = _MJ_ESCAPED_DOLLAR.sub(lambda m: m.group(1) + stash.token("D"), masked)
     masked = _MJ_DISPLAY.sub(lambda m: take(m, "\\[", "\\]"), masked)
     masked = _MJ_INLINE.sub(lambda m: take(m, "\\(", "\\)"), masked)

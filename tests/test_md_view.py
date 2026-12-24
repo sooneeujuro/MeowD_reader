@@ -173,12 +173,29 @@ def test_protect_math_loses_and_invents_nothing():
     assert stash.resolve(masked, False) == "a \\(x_1\\) b `$c_d$` e $5\n\n\\[y^2\\]\n"
     # whatever the input, putting back what was typed gives the input again
     pieces = ["$", "$$", "\\", "\\$", "`", "``", "```", "~~~", "\n", "\n\n", " ", "_", "^", "x", "1",
-              "a_b", "<pre>", "</pre>", "    ", "#", "%", "[t](u)", "<b>"]
+              "a_b", "<pre>", "</pre>", "    ", "#", "%", "[t](u)", "<b>", "\n```\n", "\n~~~\n"]
     rng = random.Random(4)
     for _ in range(3000):
         text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 30)))
         masked, stash = md_view._protect_math(text)
         assert stash.resolve(masked, True) == text, text
+
+
+def test_a_code_span_does_not_reach_past_a_fenced_block():
+    # a lone backtick before a fenced block and another one after it are two
+    # characters, not a code span with the block inside
+    _, body, _ = render(
+        "Type a ` and $a_b$ like this:\n```\ncode $x_1$\n```\nthen a ` again with $c_d$.\n")
+    text = text_of(body)
+    assert "<pre>" in body and "```" not in text
+    assert r"Type a ` and \(a_b\) like this:" in text and r"then a ` again with \(c_d\)." in text
+    assert "code $x_1$" in text
+    # and nothing that stands in for the block is left where it was
+    source = "A formula $x_1 ``a\n```\nb\n```\nc`` y$ with code in it.\n"
+    masked, stash = md_view._protect_math(source)
+    assert stash.resolve(masked, True) == source
+    page, _, _ = render(source)
+    assert not re.search(r"[A-Z]{16}[CDM][a-j]*Z", page)
 
 
 def test_no_stand_in_for_math_is_left_in_a_page():
