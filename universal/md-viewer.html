@@ -2,6 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-9UKTlBk2j2yp1eyDFYEbWZgWbP0c8M6wSejzuJzXx2I=' https://cdn.jsdelivr.net/npm/mathjax@3/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeowD reader</title>
 <style>
@@ -35,7 +36,7 @@ body{margin:0;background:var(--bg);color:var(--fg);font-size:16px;line-height:1.
 .btn:hover{background:var(--btn-h)}
 .btn.primary{border-color:var(--accent);color:#fff;background:var(--accent)}
 .btn.primary:hover{filter:brightness(1.05)}
-#file{display:none}
+#mdv-file{display:none}
 .layout{display:flex;gap:24px;max-width:1140px;margin:0 auto;padding:0 24px;align-items:flex-start}
 .toc{position:sticky;top:53px;flex:0 0 240px;max-height:calc(100vh - 70px);overflow:auto;
   padding:24px 0 40px;font-size:13.5px}
@@ -75,17 +76,17 @@ body.dragging .drop{border-color:var(--accent);color:var(--fg)}
 <body class="no-toc">
 <div class="toolbar">
   <span class="brand"><span class="cat">&#128049;</span> MeowD reader</span>
-  <span class="fname" id="fname"></span>
+  <span class="fname" id="mdv-fname"></span>
   <span class="sp"></span>
-  <label class="btn primary" for="file">파일 열기</label>
-  <input type="file" id="file" accept=".md,.markdown,.mdown,.mkd,text/markdown,text/plain">
-  <button class="btn" type="button" onclick="toggleToc()">목차</button>
-  <button class="btn" type="button" onclick="toggleTheme()">&#9681; 테마</button>
+  <label class="btn primary" for="mdv-file">파일 열기</label>
+  <input type="file" id="mdv-file" accept=".md,.markdown,.mdown,.mkd,text/markdown,text/plain">
+  <button class="btn" type="button" id="mdv-toc-btn">목차</button>
+  <button class="btn" type="button" id="mdv-theme-btn">&#9681; 테마</button>
 </div>
 <div class="layout">
-  <nav class="toc" id="toc"></nav>
-  <main class="md" id="body">
-    <div class="drop" id="drop">
+  <nav class="toc" id="mdv-toc"></nav>
+  <main class="md" id="mdv-body">
+    <div class="drop" id="mdv-drop">
       <div class="cat">&#128049;</div>
       <h1>MeowD reader</h1>
       <p><b>.md 파일을 여기에 끌어다 놓거나</b></p>
@@ -95,9 +96,16 @@ body.dragging .drop{border-color:var(--accent);color:var(--fg)}
   </main>
 </div>
 <script src="marked.min.js"></script>
-<script>window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['$$','$$'],['\\[','\\]']]},options:{skipHtmlTags:['script','noscript','style','textarea','pre','code']},svg:{fontCache:'global'}};</script>
-<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js" async></script>
 <script>
+// The only inline script of this page. The Content-Security-Policy at the top
+// names it by its hash, so that hash has to be renewed whenever this script
+// changes (tests/test_universal_page.py says which value it expects).
+window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['$$','$$'],['\\[','\\]']],
+  // commands that would set a link, a style, a class or an id of the author's
+  // choosing only show their content
+  macros:{mmlToken:['\\mdvToken',1],mdvToken:['{#2}',2,''],href:['{#2}',2],class:['{#2}',2],
+    cssId:['{#2}',2],style:['{#2}',2],bbox:['{#2}',2,'']}},
+  options:{skipHtmlTags:['script','noscript','style','textarea','pre','code']},svg:{fontCache:'global'}};
 const root=document.documentElement;
 try{const t=localStorage.getItem('meowd-theme');if(t)root.setAttribute('data-theme',t);}catch(e){}
 function toggleTheme(){const c=root.getAttribute('data-theme');
@@ -105,18 +113,99 @@ function toggleTheme(){const c=root.getAttribute('data-theme');
   const n=c==='dark'?'light':(c==='light'?'dark':(d?'light':'dark'));
   root.setAttribute('data-theme',n);try{localStorage.setItem('meowd-theme',n);}catch(e){}}
 function toggleToc(){document.body.classList.toggle('toc-hidden');}
+document.getElementById('mdv-toc-btn').addEventListener('click',toggleToc);
+document.getElementById('mdv-theme-btn').addEventListener('click',toggleTheme);
 function slug(s,i){return 'h'+i;}
 function buildToc(){
-  const body=document.getElementById('body'),toc=document.getElementById('toc');
-  const hs=body.querySelectorAll('h1,h2,h3');toc.innerHTML='';
+  const body=document.getElementById('mdv-body'),toc=document.getElementById('mdv-toc');
+  const hs=body.querySelectorAll('h1,h2,h3');toc.textContent='';
   if(hs.length<2){document.body.classList.add('no-toc');return;}
   document.body.classList.remove('no-toc');
-  let html='<div class="t">목차</div>';
+  const t=document.createElement('div');t.className='t';t.textContent='목차';toc.appendChild(t);
   hs.forEach((h,i)=>{h.id=slug(h.textContent,i);
-    const lv=h.tagName==='H3'?' lv3':'';
-    html+='<a class="'+lv.trim()+'" href="#'+h.id+'">'+h.textContent.replace(/</g,'&lt;')+'</a>';});
-  toc.innerHTML=html;
+    const a=document.createElement('a');if(h.tagName==='H3')a.className='lv3';
+    a.setAttribute('href','#'+h.id);a.textContent=h.textContent;toc.appendChild(a);});
 }
+
+// --- what a document may bring along ---
+// A document must not be able to run code in the viewer, and Markdown lets its
+// author write any HTML. So the HTML that marked produces is parsed into an
+// inert <template> and the page gets a copy built from an allowlist: only the
+// tags and attributes named here are created (createElement, setAttribute,
+// createTextNode), and no piece of the input is inserted as markup.
+function words(s){const o=Object.create(null);s.split(' ').forEach(w=>{o[w]=1;});return o;}
+const SAFE_TAGS=words('a abbr b bdi bdo blockquote br caption center cite code col colgroup dd del '+
+  'details dfn div dl dt em figcaption figure font h1 h2 h3 h4 h5 h6 hr i img input ins kbd li mark ol '+
+  'p pre q rp rt ruby s samp small span strike strong sub summary sup table tbody td tfoot th thead '+
+  'time tr tt u ul var wbr');
+// dropped together with everything inside them (not text meant for reading)
+const DROP_TAGS=words('script style template title textarea xmp iframe noembed noframes noscript plaintext svg math');
+// addresses a link may not have: they run script in the page, or (mdedit:)
+// belong to the edit button of the installed viewer
+const BLOCKED_LINK_SCHEMES=words('javascript vbscript data mdedit');
+const IMAGE_SCHEMES=words('http https file');
+const TEXT_ATTRS=words('class title lang alt abbr datetime');
+const NUMBER_ATTRS=words('width height colspan rowspan span start value size border cellpadding cellspacing');
+const ALIGN_VALUES=words('left right center justify top middle bottom baseline');
+const XHTML='http://www.w3.org/1999/xhtml';
+// Browsers skip control characters and spaces in front of a URL and tabs and
+// line breaks anywhere in it, so " java\tscript:" is javascript:.
+function bareUrl(url){return url.replace(/[\t\n\r]/g,'').replace(/^[\u0000-\u0020]+/,'');}
+function urlScheme(url){const m=/^[a-zA-Z][a-zA-Z0-9+.\-]*(?=:)/.exec(bareUrl(url));return m?m[0].toLowerCase():'';}
+function safeImage(url){const scheme=urlScheme(url);
+  if(scheme==='data')return /^data:image\/[a-z0-9.+\-]+[;,]/i.test(bareUrl(url));
+  // one letter is a Windows drive ("C:/figures/a.png"), not a scheme
+  return scheme===''||scheme.length===1||scheme in IMAGE_SCHEMES;}
+// Value to keep for one attribute of an allowed tag, or null to drop it.
+function cleanAttribute(tag,name,value){const low=value.toLowerCase();
+  if(name in TEXT_ATTRS)return value;
+  if(name==='id'||(name==='name'&&tag==='a'))return value&&low.indexOf('mdv-')!==0?value:null; // mdv-: the viewer's own ids
+  if(name==='href'&&tag==='a')return urlScheme(value) in BLOCKED_LINK_SCHEMES?null:value;
+  if(name==='src'&&tag==='img')return safeImage(value)?value:null;
+  if(name in NUMBER_ATTRS)return /^[+-]?[0-9]{1,5}%?$/.test(value)?value:null;
+  if(name==='align'||name==='valign')return low in ALIGN_VALUES?low:null;
+  if(name==='style'){ // only what Markdown tables use for column alignment
+    const m=/^\s*text-align\s*:\s*(left|right|center|justify)\s*;?\s*$/i.exec(value);
+    return m?'text-align: '+m[1].toLowerCase()+';':null;}
+  if(name==='dir')return low==='ltr'||low==='rtl'||low==='auto'?low:null;
+  if(name==='color'&&tag==='font')return /^#?[0-9a-zA-Z]{1,24}$/.test(value)?value:null;
+  if(name==='type'&&tag==='ol')return /^[1aAiI]$/.test(value)?value:null;
+  if(name==='scope'&&tag==='th')return /^(row|col|rowgroup|colgroup)$/.test(low)?low:null;
+  if((name==='open'&&tag==='details')||(name==='reversed'&&tag==='ol'))return '';
+  return null;}
+// A <form> can give its fields names such as "childNodes", which then hide
+// the form's own properties. The parsed tree is therefore read through the
+// getters of the prototypes, which a document cannot replace.
+function reader(proto,name){const d=Object.getOwnPropertyDescriptor(proto,name);
+  return d&&d.get?node=>d.get.call(node):node=>node[name];}
+const childrenOf=reader(Node.prototype,'childNodes'),typeOf=reader(Node.prototype,'nodeType'),
+  tagOf=reader(Element.prototype,'localName'),spaceOf=reader(Element.prototype,'namespaceURI'),
+  attributesOf=reader(Element.prototype,'attributes'),dataOf=reader(CharacterData.prototype,'data');
+function copyAllowed(from,to){
+  const list=childrenOf(from);
+  for(let i=0;i<list.length;i++){const node=list[i],type=typeOf(node);
+    if(type===3){to.appendChild(document.createTextNode(dataOf(node)));continue;}
+    if(type!==1)continue; // comments and the like
+    const tag=tagOf(node);
+    if(spaceOf(node)!==XHTML||tag in DROP_TAGS)continue;
+    if(!(tag in SAFE_TAGS)){copyAllowed(node,to);continue;} // unknown tag: its text stays
+    const el=document.createElement(tag),attrs=attributesOf(node),seen=Object.create(null);
+    for(let j=0;j<attrs.length;j++)seen[attrs[j].name]=attrs[j].value;
+    if(tag==='input'){ // only the checkbox of a task list item
+      if((seen.type||'').toLowerCase()!=='checkbox')continue;
+      el.setAttribute('type','checkbox');el.setAttribute('disabled','');
+      if('checked' in seen)el.setAttribute('checked','');
+      to.appendChild(el);continue;}
+    for(const name in seen){const kept=cleanAttribute(tag,name,seen[name]);
+      if(kept!==null)el.setAttribute(name,kept);}
+    to.appendChild(el);copyAllowed(node,el);
+  }
+}
+function sanitize(html){
+  const t=document.createElement('template'),out=document.createDocumentFragment();
+  t.innerHTML=html;copyAllowed(t.content,out);return out;
+}
+
 function cleanMathLinks(s){return s.replace(/\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/<[^>]+>/g,'');}
 function looksMath(s){return s.indexOf('\\')>=0||s.indexOf('^')>=0||s.indexOf('_')>=0;}
 function finalizeMath(s){return s.replace(/(^|[^\\])#/g,'$1\\#').replace(/(^|[^\\])%/g,'$1\\%').trim();}
@@ -129,21 +218,25 @@ function protectMath(t){var codes=[],maths=[];
 function restoreMath(h,maths){if(!maths.length)return h;
   return h.replace(/MJSTASHM(\d+)END/g,function(_,i){return maths[+i].replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');});}
 function render(text,name){
-  var b=document.getElementById('body');
-  if(window.marked){marked.setOptions({gfm:true,breaks:false});
-    var pm=protectMath(text); var out=restoreMath(marked.parse(pm.t),pm.maths);
-    b.innerHTML='<div class="drop" id="drop" style="display:none"></div>'+out;
-    if(pm.maths.length&&window.MathJax&&MathJax.typesetPromise){MathJax.typesetPromise([b]).catch(function(){});}
-  }else{b.textContent=text;}
-  document.getElementById('fname').textContent=name||'';
+  var b=document.getElementById('mdv-body'),shown=null,pm={maths:[]};
+  if(window.marked&&typeof marked.parse==='function'){
+    try{marked.setOptions({gfm:true,breaks:false});
+      pm=protectMath(text);shown=sanitize(restoreMath(marked.parse(pm.t),pm.maths));
+    }catch(e){shown=null;} // whatever went wrong, the text itself is still shown
+  }
+  b.textContent='';
+  if(shown)b.appendChild(shown);else b.textContent=text;
+  if(shown&&pm.maths.length&&window.MathJax&&MathJax.typesetPromise){MathJax.typesetPromise([b]).catch(function(){});}
+  document.getElementById('mdv-fname').textContent=name||'';
   document.body.classList.add('loaded');buildToc();window.scrollTo(0,0);
 }
 function readFile(f){if(!f)return;const r=new FileReader();r.onload=e=>render(e.target.result,f.name);r.readAsText(f,'utf-8');}
-document.getElementById('file').addEventListener('change',e=>readFile(e.target.files[0]));
+document.getElementById('mdv-file').addEventListener('change',e=>readFile(e.target.files[0]));
 window.addEventListener('dragover',e=>{e.preventDefault();document.body.classList.add('dragging');});
 window.addEventListener('dragleave',e=>{if(e.relatedTarget===null)document.body.classList.remove('dragging');});
 window.addEventListener('drop',e=>{e.preventDefault();document.body.classList.remove('dragging');
   if(e.dataTransfer.files&&e.dataTransfer.files.length)readFile(e.dataTransfer.files[0]);});
 </script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js" async></script>
 </body>
 </html>

@@ -168,7 +168,21 @@ Inline code `<img src=missing-w.png onerror=__pwn('inline-code')>` and escaped
 
 <div id="mdv-zoom">an element with the id of a viewer control</div>
 
-<style>@import "javascript:__pwn('style-import')"; .tb-file { color: rgb(1, 2, 3) !important; }</style>
+<style>@import "javascript:__pwn('style-import')"; .tb-file, .fname { color: rgb(1, 2, 3) !important; }</style>
+
+### &lt;img src=missing-ta.png onerror=__pwn('heading-entities')&gt;
+
+<h3 id='contents" onmouseover="__pwn(&apos;heading-id&apos;)'>a heading with an id of its own</h3>
+
+## Names that hide the page's own
+
+<img name="getElementById" id="querySelector" src="missing-na.png"><img name="body" src="missing-nb.png">
+
+<form id="named" name="createElement"><input name="childNodes"><input name="nodeType"><input name="attributes"></form>
+
+<input name="nextSibling" form="looped"><form id="looped"><input name="firstChild"><img name="localName" src="missing-nc.png" onerror="__pwn('form-field-names')"></form>
+
+<a id="marked" name="marked" href="#">an anchor named like a script of the viewer</a>
 
 ## Parser differentials
 

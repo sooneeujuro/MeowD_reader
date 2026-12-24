@@ -1,0 +1,338 @@
+// Browser smoke test for the universal viewer: opens universal/md-viewer.html
+// from file:// in headless Chromium and loads tests/fixtures/*.md through its
+// file input, the way a reader does.
+//
+//   node tests/universal_smoke.js
+//
+// Needs the `playwright` npm package with Chromium. Nothing is fetched from
+// the network: the one address the viewer may ask for, MathJax on the CDN, is
+// refused as it would be offline, or answered with vendor/tex-svg.js.
+
+const { chromium } = require('playwright');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const FIXTURES = path.join(__dirname, 'fixtures');
+const VIEWER = path.join(ROOT, 'universal', 'md-viewer.html');
+const MATHJAX = path.join(ROOT, 'vendor', 'tex-svg.js');
+const MATHJAX_URL = /^https:\/\/cdn\.jsdelivr\.net\/npm\/mathjax@3[^/]*\/es5\/tex-svg\.js$/;
+
+let failed = 0;
+function check(name, ok, detail) {
+  console.log((ok ? 'ok   ' : 'FAIL ') + name + (ok || detail === undefined ? '' : ' -- ' + JSON.stringify(detail)));
+  if (!ok) failed++;
+}
+
+// Open the viewer. With `online` the request for MathJax is answered from
+// vendor/, every other request is refused; `seen` records what happened.
+async function open(browser, opts) {
+  opts = opts || {};
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 500 } });
+  const seen = { requests: [], errors: [], fired: new Set(), blocked: [] };
+  await ctx.route(/^https?:/, route => {
+    const url = route.request().url();
+    seen.requests.push(url);
+    if (opts.online && MATHJAX_URL.test(url))
+      return route.fulfill({ path: MATHJAX, contentType: 'application/javascript', headers: { 'access-control-allow-origin': '*' } });
+    return route.abort();
+  });
+  // tests/fixtures/hostile.md calls __pwn('name') from everything that should not run
+  await ctx.exposeBinding('__pwn', (source, name) => { seen.fired.add(String(name)); });
+  await ctx.exposeBinding('__blocked', (source, directive) => { seen.blocked.push(directive); });
+  await ctx.addInitScript(() => document.addEventListener('securitypolicyviolation', e => window.__blocked(e.violatedDirective)));
+  // tests/fixtures/hostile.md names elements "querySelector", "body", "attributes" ...,
+  // which hides those properties wherever its HTML gets into the page unfiltered.
+  // The checks read the page through the prototypes instead.
+  await ctx.addInitScript(() => {
+    const getter = name => Object.getOwnPropertyDescriptor(Element.prototype, name).get;
+    window.__dom = {
+      all: sel => [...Document.prototype.querySelectorAll.call(document, sel)],
+      attributes: el => [...getter('attributes').call(el)],
+      tag: el => getter('localName').call(el),
+    };
+  });
+  const page = await ctx.newPage();
+  page.on('pageerror', e => seen.errors.push(String(e)));
+  const url = 'file://' + (opts.viewer || VIEWER);
+  await page.goto(url);
+  await page.waitForTimeout(300);
+  return { ctx, page, seen, url };
+}
+
+// Choose a file in the viewer's "open file" control and wait for the page to settle.
+async function load(page, file, formulas) {
+  await page.setInputFiles('input[type=file]', file);
+  if (formulas) await page.waitForFunction(n => document.querySelectorAll('main mjx-container').length >= n, formulas, { timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(400);
+}
+
+const inViewer = page => page.evaluate(() => __dom.all('.toolbar input[type=file]').length === 1).catch(() => false);
+const shownHeading = page => page.evaluate(() => (__dom.all('main h1')[0] || {}).textContent);
+
+// Send pointer, focus and load events to everything the document contributed,
+// then click its links and controls one at a time (a later navigation would
+// cancel one that is still pending). A link to another file or site would
+// simply take the browser there, so those are kept from navigating: what is
+// looked for is script.
+async function provoke(page) {
+  await page.evaluate(() => {
+    document.addEventListener('click', e => {
+      const a = Element.prototype.closest.call(e.target, 'a[href]');
+      if (a && a.getAttribute('href')[0] !== '#' && !/^(javascript|vbscript|data|mdedit):/i.test(a.href)) e.preventDefault();
+    }, true);
+    for (const el of __dom.all('main *, nav.toc *'))
+      for (const type of ['mouseover', 'pointerover', 'focus', 'toggle', 'error', 'load'])
+        EventTarget.prototype.dispatchEvent.call(el, new Event(type, { bubbles: true }));
+  });
+  const clickable = 'main a, main button, main summary, main div, main h3, main x-unknown, nav.toc a';
+  const count = await page.evaluate(sel => __dom.all(sel).length, clickable);
+  for (let i = 0; i < count; i++) {
+    await page.evaluate(([sel, i]) => {
+      const el = __dom.all(sel)[i];
+      if (el) EventTarget.prototype.dispatchEvent.call(el, new MouseEvent('click', { bubbles: true, cancelable: true }));
+    }, [clickable, i]).catch(() => {});
+    await page.waitForTimeout(30);
+  }
+  await page.waitForTimeout(300);
+}
+
+// What a hostile document left in the page (typeset formulas are the viewer's
+// own). The fixture has no task list, so no <input> may be left either.
+const leftovers = page => page.evaluate(() => {
+  const active = 'script,style,link,meta,base,iframe,object,embed,form,button,textarea,select,svg,math,template,video,audio,marquee,noscript,title,x-unknown';
+  const within = (el, sel) => Element.prototype.closest.call(el, sel);
+  const fromDocument = __dom.all('main *, nav.toc *').filter(el => !within(el, 'mjx-container'));
+  const attributes = [];
+  for (const el of fromDocument) {
+    for (const a of __dom.attributes(el)) {
+      const address = a.value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
+      if (/^on/i.test(a.name) || ['srcdoc', 'action', 'formaction'].includes(a.name)
+          || (a.name === 'style' && !/^text-align: \w+;$/.test(a.value))
+          || /^(javascript|vbscript|mdedit):/.test(address)
+          || (/^data:/.test(address) && !(a.name === 'src' && /^data:image\//.test(address))))
+        attributes.push(__dom.tag(el) + ' ' + a.name + '=' + a.value.slice(0, 40));
+    }
+  }
+  const box = __dom.all('#styled-box')[0];
+  return {
+    heading: (__dom.all('main h1')[0] || {}).textContent,
+    elements: [...new Set(fromDocument.filter(el => Element.prototype.matches.call(el, active + ',input')).map(__dom.tag))],
+    attributes,
+    text: __dom.all('main')[0].innerText,
+    entityTitle: __dom.all('main p[title]').map(p => p.title),
+    toolbars: __dom.all('.toolbar').length,
+    bodies: __dom.all('main').length,
+    outside: __dom.all('body > *').filter(el => !Element.prototype.matches.call(el, '.toolbar, .layout, script, svg#MJX-SVG-global-cache')).map(__dom.tag),
+    ownIds: __dom.all('main [id^="mdv-"], nav.toc [id^="mdv-"]').map(el => el.getAttribute('id')),
+    fileColour: getComputedStyle(__dom.all('.fname')[0]).color,
+    boxPosition: box ? getComputedStyle(box).position : 'missing',
+    formulas: __dom.all('main mjx-container').length,
+    formulaLinks: __dom.all('main mjx-container a').length,
+    toc: __dom.all('nav.toc a').length,
+  };
+});
+
+// A copy of the viewer (with marked next to it) after `change` has rewritten
+// its HTML. The policy of the copy names the inline script as it then is.
+function variant(tmp, name, change) {
+  const dir = path.join(tmp, name);
+  fs.mkdirSync(dir);
+  fs.copyFileSync(path.join(path.dirname(VIEWER), 'marked.min.js'), path.join(dir, 'marked.min.js'));
+  let html = change(fs.readFileSync(VIEWER, 'utf8'));
+  const inline = /<script>([\s\S]*?)<\/script>/.exec(html);
+  if (inline) html = html.replace(/'sha256-[^']*'/, "'sha256-" + crypto.createHash('sha256').update(inline[1], 'utf8').digest('base64') + "'");
+  fs.writeFileSync(path.join(dir, 'md-viewer.html'), html);
+  return path.join(dir, 'md-viewer.html');
+}
+
+async function hostile(browser, tmp) {
+  const fixture = path.join(FIXTURES, 'hostile.md');
+
+  // the viewer as it is, with MathJax available
+  let { ctx, page, seen } = await open(browser, { online: true });
+  await load(page, fixture, 1);
+  const r = await leftovers(page);
+  await provoke(page);
+  check('the hostile document is shown', r.heading === 'Hostile document' && r.toc >= 5, [r.heading, r.toc]);
+  check('nothing in a hostile document runs', seen.fired.size === 0, [...seen.fired].sort());
+  check('the viewer is still there after every link was clicked', await inViewer(page), page.url().slice(0, 80));
+  check('no active element of it is left', r.elements.length === 0, r.elements);
+  check('no event handler, style or script address of it is left', r.attributes.length === 0, r.attributes);
+  check('text that only looks like markup is still shown',
+    r.text.includes("<img src=missing-w.png onerror=__pwn('inline-code')>")
+    && r.text.includes("<img src=missing-x.png onerror=__pwn('entities')>")
+    && r.text.includes("<script>__pwn('code-block')</script>")
+    && r.entityTitle.includes("<img src=missing-y.png onerror=__pwn('entity-attribute')>"), [r.text.slice(0, 900), r.entityTitle]);
+  check('the document stays inside its own part of the page',
+    r.toolbars === 1 && r.bodies === 1 && r.outside.length === 0 && r.ownIds.length === 0, r);
+  check('it cannot restyle the viewer', r.fileColour !== 'rgb(1, 2, 3)' && r.boxPosition === 'static', [r.fileColour, r.boxPosition]);
+  check('formulas are typeset, without links of the author\'s choosing', r.formulas >= 1 && r.formulaLinks === 0, [r.formulas, r.formulaLinks]);
+  const chrome = await page.evaluate(() => {
+    __dom.all('.toolbar button').forEach(b => b.click());
+    return [__dom.all('html')[0].getAttribute('data-theme'), __dom.all('body')[0].classList.contains('toc-hidden')];
+  }).catch(e => String(e).slice(0, 80));
+  check('the viewer\'s own buttons still work afterwards', /^(dark|light)$/.test(chrome[0]) && chrome[1] === true, chrome);
+  check('no script errors on the hostile page', seen.errors.length === 0, seen.errors);
+  check('only MathJax was asked for', seen.requests.every(u => MATHJAX_URL.test(u)), seen.requests);
+  await ctx.close();
+
+  // each of the two defences also holds without the other
+  const noPolicy = variant(tmp, 'no-policy', html => html.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>\n?/, ''));
+  ({ ctx, page, seen } = await open(browser, { online: true, viewer: noPolicy }));
+  await load(page, fixture, 1);
+  let shown = await shownHeading(page);
+  await provoke(page);
+  check('the sanitizer alone stops it (policy removed)', shown === 'Hostile document' && seen.fired.size === 0 && seen.blocked.length === 0,
+    { shown, fired: [...seen.fired].sort(), blocked: seen.blocked.length });
+  await ctx.close();
+
+  const passThrough = 'function sanitize(h,m){var t=document.createElement("template");t.innerHTML=m?m.resolve(h,false):h;return t.content;}function unused(';
+  const noSanitizer = variant(tmp, 'no-sanitizer', html => html.replace(/function sanitize\(/, passThrough));
+  check('the test could switch the sanitizer off', fs.readFileSync(noSanitizer, 'utf8').includes(passThrough));
+  ({ ctx, page, seen } = await open(browser, { online: true, viewer: noSanitizer }));
+  await load(page, fixture, 1);
+  shown = await shownHeading(page);
+  await provoke(page);
+  check('the policy alone stops it (sanitizer bypassed)', shown === 'Hostile document' && seen.fired.size === 0 && seen.blocked.length > 0,
+    { shown, fired: [...seen.fired].sort(), blocked: seen.blocked.length });
+  await ctx.close();
+}
+
+// Ordinary formatting, and the viewer's own controls, under the sanitizer and the policy.
+async function formatting(browser, tmp) {
+  const { ctx, page, seen } = await open(browser, { online: true });
+  await load(page, path.join(FIXTURES, 'formatting.md'), 3);
+  let r = await page.evaluate(() => {
+    const body = document.querySelector('main');
+    const count = sel => body.querySelectorAll(sel).length;
+    return {
+      name: document.querySelector('.fname').textContent,
+      tags: ['h1', 'br', 'sub', 'sup', 'kbd', 'mark', 'span.note[title]', 'div[align=center]', 'details > summary',
+        'table th', 'li input[type=checkbox][disabled]', 'pre code'].filter(sel => !count(sel)),
+      images: [...body.querySelectorAll('img')].map(img => img.naturalWidth),
+      align: getComputedStyle(body.querySelector('td:last-child')).textAlign,
+      code: [...body.querySelectorAll('code')].map(c => c.textContent.trim()),
+      formulas: count('mjx-container'),
+      rawMath: /\\[(\[]/.test(body.innerText),
+      dropZone: [...body.querySelectorAll('.drop')].filter(el => getComputedStyle(el).display !== 'none').length,
+    };
+  });
+  check('the file name is shown and the drop zone is gone', r.name === 'formatting.md' && r.dropZone === 0, [r.name, r.dropZone]);
+  check('ordinary formatting tags survive', r.tags.length === 0, r.tags);
+  check('an image inside the document loads', r.images[r.images.length - 1] === 24, r.images);
+  check('table alignment is kept', /right$/.test(r.align), r.align);  // align="right" computes to -webkit-right
+  check('angle brackets in code stay text', r.code.join('|') === 'a < b && c > d|<p class="x">꺾쇠 &amp; 태그</p>', r.code);
+  check('formulas with < and > are typeset', r.formulas === 3 && !r.rawMath, [r.formulas, r.rawMath]);
+
+  // the toolbar and the page's own scripts still work
+  await page.click('main summary');
+  await page.click('.toolbar button >> nth=1');
+  await page.click('.toolbar button >> nth=0');
+  r = await page.evaluate(() => ({
+    detailsOpen: document.querySelector('main details').open,
+    theme: document.documentElement.getAttribute('data-theme'),
+    tocHidden: document.body.classList.contains('toc-hidden'),
+  }));
+  check('details open, the theme and contents buttons work', r.detailsOpen && /^(dark|light)$/.test(r.theme) && r.tocHidden, r);
+
+  // a second document replaces the first one
+  await load(page, path.join(FIXTURES, 'sample.md'));
+  r = await page.evaluate(() => ({
+    name: document.querySelector('.fname').textContent,
+    headings: [...document.querySelectorAll('main h1')].map(h => h.textContent),
+    toc: document.querySelectorAll('nav.toc a').length,
+    left: document.querySelectorAll('main mark, main details').length,
+  }));
+  check('opening another file replaces the document', r.name === 'sample.md' && r.headings.join() === '한글 제목 하나' && r.toc === 4 && r.left === 0, r);
+  check('the policy blocks nothing of the viewer itself', seen.blocked.length === 0, seen.blocked);
+  check('no script errors on an ordinary page', seen.errors.length === 0, seen.errors);
+  check('only MathJax was asked for on an ordinary page', seen.requests.every(u => MATHJAX_URL.test(u)), seen.requests);
+  await ctx.close();
+}
+
+// Whatever goes into the sanitizer, what comes out has to keep its shape. The
+// browser is the judge: it says which elements and attributes exist afterwards
+// and how it reads each address.
+async function shape(browser) {
+  const { ctx, page } = await open(browser);
+  const r = await page.evaluate(() => {
+    if (typeof sanitize !== 'function') return { cases: 0, problems: ['the page has no sanitize()'] };
+    const tags = ('a abbr b bdi bdo blockquote br caption center cite code col colgroup dd del details dfn div dl dt em '
+      + 'figcaption figure font h1 h2 h3 h4 h5 h6 hr i img input ins kbd li mark ol p pre q rp rt ruby s samp small span '
+      + 'strike strong sub summary sup table tbody td tfoot th thead time tr tt u ul var wbr').split(' ');
+    const attributes = ('class title lang alt abbr datetime id name href src width height colspan rowspan span start value size '
+      + 'border cellpadding cellspacing align valign style dir color type scope open reversed disabled checked').split(' ');
+    const pieces = ['<', '<', '>', '>', '</', '/>', '"', "'", '=', '=', ' ', ' ', '\n', '\t', '&', ';', '#', '`', '-->', '<!--', ']]>',
+      '<![CDATA[', '<?', '&lt;', '&#x6a;', '&Tab;', '&colon;', '&#58;',
+      'script', 'img', 'img', 'svg', 'math', 'style', 'a', 'a', 'p', 'div', 'table', 'td', 'form', 'input', 'iframe', 'template',
+      'noscript', 'textarea', 'title', 'xmp', 'mglyph', 'mtext', 'select', 'details', 'base', 'object', 'embed', 'x-y',
+      'onerror', 'onclick', 'onload', 'href', 'href', 'src', 'src', 'srcdoc', 'id', 'name', 'class', 'type', 'checked',
+      'xlink:href', 'formaction', 'action', 'javascript:', 'JaVa\tScRiPt:', ' \u0001javascript:', 'data:text/html,',
+      'data:image/png;base64,AAAA', 'vbscript:', 'mdedit:', 'http://e.invalid/', 'mdv-toc', 'MDV-x', 'checkbox', '__pwn(1)', 'x',
+      'text-align:right', 'position:fixed', 'url(x)'];
+    let seed = 20240607;
+    const random = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    const problems = [];
+    let cases = 0;
+    for (; cases < 4000 && problems.length < 5; cases++) {
+      let input = '';
+      for (let n = 1 + random(30); n > 0; n--) input += pieces[random(pieces.length)];
+      for (const el of sanitize(input).querySelectorAll('*')) {
+        const why = [];
+        if (!tags.includes(el.localName) || el.namespaceURI !== 'http://www.w3.org/1999/xhtml') why.push('element ' + el.localName);
+        for (const a of el.attributes) {
+          if (!attributes.includes(a.name)) why.push('attribute ' + a.name);
+          if (a.name === 'style' && !/^text-align: (left|right|center|justify);$/.test(a.value)) why.push('style ' + a.value);
+          if ((a.name === 'id' || a.name === 'name') && /^mdv-/i.test(a.value)) why.push('an id of the viewer: ' + a.value);
+        }
+        if (el.localName === 'a' && el.hasAttribute('href') && /^(javascript|vbscript|data|mdedit):$/.test(el.protocol)) why.push('link to ' + el.href);
+        if (el.localName === 'img' && el.hasAttribute('src')) {
+          let address = { protocol: 'unreadable:', href: '' };
+          try { address = new URL(el.getAttribute('src'), document.baseURI); } catch (e) {}
+          // http, https, file, a Windows drive letter, an image inside the document, or nothing a browser can read
+          if (!/^(https?|file|[a-z]|unreadable):$/.test(address.protocol) && !/^data:image\//.test(address.href)) why.push('image from ' + address.href);
+        }
+        if (el.localName === 'input' && !(el.type === 'checkbox' && el.disabled)) why.push('input ' + el.type);
+        if (why.length) problems.push([input, why]);
+      }
+    }
+    return { cases, problems };
+  });
+  check('the sanitizer keeps its output in shape for arbitrary input', r.cases === 4000 && r.problems.length === 0, r);
+  await ctx.close();
+}
+
+// The name of the opened file is text too.
+async function fileName(browser, tmp) {
+  const name = "<img src=missing-fn.png onerror=__pwn('file-name')>.md";
+  try {
+    fs.writeFileSync(path.join(tmp, name), '# Named\n\nText.\n');
+  } catch (e) {
+    console.log('skip the file name check: this system cannot store ' + name);
+    return;
+  }
+  const { ctx, page, seen } = await open(browser);
+  await load(page, path.join(tmp, name));
+  const r = await page.evaluate(() => [document.querySelector('.fname').textContent, document.querySelectorAll('.toolbar img').length]);
+  check('a file name with markup in it is shown as text', r[0] === name && r[1] === 0 && seen.fired.size === 0, [r, [...seen.fired]]);
+  await ctx.close();
+}
+
+(async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mdv-universal-'));
+  const browser = await chromium.launch();
+  try {
+    await hostile(browser, tmp);
+    await formatting(browser, tmp);
+    await shape(browser);
+    await fileName(browser, tmp);
+  } finally {
+    await browser.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log(failed ? failed + ' check(s) failed' : 'all checks passed');
+  process.exit(failed ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(2); });
