@@ -9,6 +9,7 @@ import random
 import re
 import time
 from pathlib import Path
+from urllib.parse import unquote
 
 import md_view
 
@@ -234,6 +235,41 @@ def test_no_stand_in_for_math_is_left_in_a_page():
     assert not re.search(r"[A-Z]{16}[CDM][a-j]*Z", page)
     assert "MJSTASHM0END 는 그대로 둔다" in body
     assert body.count("\\(") == 5 and body.count("\\[") == 1 and toc.count("\\(") == 1
+
+
+# --- the edit button ----------------------------------------------------------------
+
+def edit_button(page):
+    return re.search(r'<button[^>]*id="mdv-edit-btn"[^>]*>', page).group(0)
+
+
+def test_the_edit_link_names_the_file_by_the_path_it_was_opened_with(tmp_path, monkeypatch):
+    # A link stands in for a mapped drive letter: resolving either of them
+    # gives another path, and the one behind a drive letter is refused.
+    (tmp_path / "share").mkdir()
+    (tmp_path / "share" / "메모 1.md").write_text("x", encoding="utf-8")
+    drive = tmp_path / "drive"
+    try:
+        drive.symlink_to(tmp_path / "share", target_is_directory=True)
+    except (OSError, NotImplementedError):        # no symlinks on this system
+        return
+    href = md_view._edit_href(drive / "메모 1.md")
+    assert unquote(href) == f"mdedit:{drive / '메모 1.md'}"
+    monkeypatch.chdir(tmp_path)
+    assert unquote(md_view._edit_href(Path("a.md"))) == f"mdedit:{Path.cwd() / 'a.md'}"
+
+
+def test_the_edit_button_is_off_for_files_the_handler_refuses(tmp_path):
+    for name in ("a.md", "A.MarkDown", ".md"):
+        href = md_view._edit_href(tmp_path / name)
+        assert href.startswith("mdedit:"), name
+        button = edit_button(md_view.render_html("x", name, "", href))
+        assert html.escape(href) in button and "disabled" not in button
+    for name in ("a.txt", "README", "a.md.bak", "a.mdown"):
+        href = md_view._edit_href(tmp_path / name)
+        assert href == "", name
+        button = edit_button(md_view.render_html("x", name, "", href))
+        assert " disabled" in button and ".markdown 파일에서만" in button
 
 
 # --- what a document may bring along ---------------------------------------------

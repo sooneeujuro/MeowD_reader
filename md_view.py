@@ -59,7 +59,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   <span class="tb-file">{title}</span>
   <span class="tb-spacer"></span>
   <button class="tb-btn" type="button" id="mdv-toc-btn" title="목차 보이기/숨기기">목차</button>
-  <button class="tb-btn" type="button" id="mdv-edit-btn" data-edit="{edit_href}" title="외부 편집기에서 열기">✎ 편집</button>
+  <button class="tb-btn" type="button" id="mdv-edit-btn" data-edit="{edit_href}" {edit_state}>✎ 편집</button>
   <button class="tb-btn" type="button" id="mdv-theme-btn" title="라이트/다크 전환">◑ 테마</button>
 </div>
 <div class="layout">
@@ -106,6 +106,7 @@ body { margin:0; background:var(--bg); color:var(--fg);
 .tb-btn { font-size:13px; color:var(--fg); background:var(--btn-bg); border:1px solid var(--border);
   border-radius:6px; padding:4px 10px; cursor:pointer; text-decoration:none; line-height:1.4; }
 .tb-btn:hover { background:var(--btn-hover); }
+.tb-btn:disabled { opacity:.5; cursor:default; }
 .layout { display:flex; gap:24px; max-width:1140px; margin:0 auto; padding:0 24px; align-items:flex-start; }
 .toc-col { position:sticky; top:53px; flex:0 0 240px; max-height:calc(100vh - 70px);
   overflow:auto; padding:24px 0 40px; font-size:13.5px; }
@@ -767,6 +768,8 @@ def render_html(md_text: str, title: str, base_href: str, edit_href: str) -> str
         css=CSS,
         hl_css=HIGHLIGHT_CSS,
         edit_href=html.escape(edit_href, quote=True),
+        edit_state=('title="외부 편집기에서 열기"' if edit_href else
+                    'title="편집 버튼은 .md / .markdown 파일에서만 동작합니다" disabled'),
         toc=toc_html,
         body=body,
         body_class="" if has_toc else "no-toc",
@@ -776,10 +779,14 @@ def render_html(md_text: str, title: str, base_href: str, edit_href: str) -> str
 
 
 def _edit_href(src: Path) -> str:
-    try:
-        target = str(src.resolve())
-    except OSError:
-        target = str(src)
+    """The ``mdedit:`` link for ``src``, or "" for a file the handler refuses.
+
+    The path is made absolute but not resolved: resolving turns a mapped drive
+    letter into the network path behind it, which the handler does not accept.
+    """
+    target = str(src.absolute())
+    if not target.lower().endswith((".md", ".markdown")):
+        return ""
     return "mdedit:" + quote(target, safe="")
 
 
