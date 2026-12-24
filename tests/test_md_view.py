@@ -50,3 +50,54 @@ def test_repeated_and_empty_headings_stay_unique():
     _, body, _ = render("# 가\n\n# 가\n\n# A\n\n# A\n\n# 가-1\n\n# 🚀\n\n# 🎉\n")
     assert heading_ids(body) == [
         "가", "가-1", "a", "a-1", "가-1-1", "section", "section-1"]
+
+
+# --- reading the file -----------------------------------------------------------
+
+def test_utf8_bom_is_dropped_so_the_first_line_stays_a_heading():
+    text = md_view._decode_markdown(b"\xef\xbb\xbf# BOM \xec\xa0\x9c\xeb\xaa\xa9\n")
+    assert text == "# BOM 제목\n"
+    _, body, _ = render(text)
+    assert '<h1 id="bom-제목">BOM 제목</h1>' in body
+
+
+def test_utf16_with_a_byte_order_mark_is_decoded():
+    for encoding in ("utf-16-le", "utf-16-be"):
+        data = "\ufeff# 제목\n\n본문\n".encode(encoding)
+        assert md_view._decode_markdown(data) == "# 제목\n\n본문\n"
+
+
+def test_cp949_text_is_decoded_when_it_is_not_utf8():
+    data = "# 한글 제목\n\n본문입니다\n".encode("cp949")
+    assert md_view._decode_markdown(data) == "# 한글 제목\n\n본문입니다\n"
+
+
+def test_plain_utf8_and_line_endings():
+    assert md_view._decode_markdown("# 제목\r\n\r\nText\rend".encode("utf-8")) == "# 제목\n\nText\nend"
+    assert md_view._decode_markdown(b"") == ""
+
+
+def test_other_legacy_text_falls_back_to_the_locale_then_to_replacement(monkeypatch):
+    data = b"caf\xe9 au lait"  # neither UTF-8 nor CP949
+    monkeypatch.setattr(md_view.locale, "getpreferredencoding", lambda *a: "cp1252")
+    assert md_view._decode_markdown(data) == "café au lait"
+    monkeypatch.setattr(md_view.locale, "getpreferredencoding", lambda *a: "utf-8")
+    assert md_view._decode_markdown(data) == "caf\ufffd au lait"
+    monkeypatch.setattr(md_view.locale, "getpreferredencoding", lambda *a: "no-such-codec")
+    assert md_view._decode_markdown(data) == "caf\ufffd au lait"
+
+
+def test_main_reads_bom_and_cp949_files(tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(md_view.webbrowser, "open", opened.append)
+    monkeypatch.setattr(md_view.tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    for name, data in (("bom.md", b"\xef\xbb\xbf# BOM \xec\xa0\x9c\xeb\xaa\xa9\n"),
+                       ("cp949.md", "# 한글 제목\n".encode("cp949"))):
+        src = tmp_path / name
+        src.write_bytes(data)
+        assert md_view.main([str(src)]) == 0
+    pages = [(tmp_path / "tmp" / "md-viewer" / url.rsplit("/", 1)[1]).read_text(encoding="utf-8")
+             for url in opened]
+    assert '<h1 id="bom-제목">BOM 제목</h1>' in pages[0]
+    assert '<h1 id="한글-제목">한글 제목</h1>' in pages[1]

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import locale
 import sys
 import tempfile
 import unicodedata
@@ -453,6 +454,40 @@ def _edit_href(src: Path) -> str:
     return "mdedit:" + quote(target, safe="")
 
 
+_BOMS = (
+    (b"\xef\xbb\xbf", "utf-8-sig"),
+    (b"\xff\xfe", "utf-16"),
+    (b"\xfe\xff", "utf-16"),
+)
+
+
+def _decode_markdown(data: bytes) -> str:
+    """Decode the bytes of a markdown file.
+
+    A byte-order mark decides when there is one, and is dropped so that a
+    leading ``# title`` stays a heading: UTF-8 with BOM and UTF-16 are what
+    Windows tools commonly write. Without a mark the text is UTF-8, else
+    CP949 (legacy Korean Windows text), else the locale's own encoding; only
+    when none of them fits are the undecodable bytes replaced. Line endings
+    come back as LF, as they did when the file was read in text mode.
+    """
+    text = None
+    for bom, encoding in _BOMS:
+        if data.startswith(bom):
+            text = data.decode(encoding, errors="replace")
+            break
+    if text is None:
+        for encoding in ("utf-8", "cp949", locale.getpreferredencoding(False)):
+            try:
+                text = data.decode(encoding)
+                break
+            except (UnicodeDecodeError, LookupError):
+                continue
+    if text is None:
+        text = data.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         _open_message("열 .md 파일이 지정되지 않았습니다.", "md_view.py <file.md>")
@@ -460,9 +495,7 @@ def main(argv: list[str]) -> int:
 
     src = Path(argv[0])
     try:
-        md_text = src.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        md_text = src.read_text(encoding="utf-8", errors="replace")
+        md_text = _decode_markdown(src.read_bytes())
     except OSError as exc:
         _open_message("파일을 열 수 없습니다", f"{src}\n\n{exc}")
         return 1
