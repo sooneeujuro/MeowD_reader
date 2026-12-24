@@ -16,12 +16,23 @@ VS Code / Cursor는 너무 무겁다 싶을 때. 스크립트 한 개 + 작은 �
 
 ## ✨ 특징
 
-- **오프라인 · 네트워크 0** — 로컬에서 Markdown → HTML 변환, 외부 전송 없음
+- **오프라인** — 로컬에서 Markdown → HTML 변환, 문서를 외부로 보내지 않음 (인터넷을 쓰는 경우는 아래 표)
 - 📑 목차(TOC) 사이드바 · 🌓 라이트/다크 토글 · 📋 코드 복사버튼
 - ☑️ 체크리스트(`- [ ]`) · 🔢 표 · 🎨 코드 구문 강조 · 🔍 이미지 클릭 확대
-- 🧮 **LaTeX 수식** 렌더 (`$...$` · `$$...$$` → MathJax; 네이티브는 오프라인 번들)
+- 🧮 **LaTeX 수식** 렌더 (`$...$` · `$$...$$` → MathJax; 네이티브는 오프라인 번들, 유니버설은 인터넷에서 받음)
 - 🖨️ 인쇄/PDF 최적화 (`Ctrl/⌘+P`)
 - ✎ **편집 버튼** — 읽기는 브라우저, 편집은 외부 편집기로 (인-브라우저 에디터 없음 = 가벼움)
+- 🔒 문서에 든 스크립트는 실행하지 않음 — `<script>` · `on…=` 속성 · `style` · `<iframe>` 등은 걸러 내고, `<br>` · `<sub>` · `<details>` · 표 · 그림 같은 서식 태그만 남김
+
+**오프라인에서 되는 것, 인터넷이 필요한 것**
+
+| | 네이티브 (②·③) | 유니버설 (①) |
+|---|---|---|
+| Markdown 렌더 · 목차 · 테마 · 체크리스트 · 표 · 인쇄 | 오프라인 | 오프라인 |
+| 수식 | 오프라인 — 함께 들어 있는 MathJax(`vendor/tex-svg.js`)로 렌더. `\boldsymbol` · `\color` · `\cancel` · `\ce` 같은 확장 명령은 번들에 없어 입력한 그대로 보임 | **인터넷 필요** — 수식이 든 문서를 처음 열 때 MathJax 3.2.2를 `cdn.jsdelivr.net`에서 받음 (확장 명령 파일도 필요할 때 같은 곳에서). 못 받으면 수식은 TeX 원문으로 보이고 안내가 뜸 |
+| 코드 구문 강조 · 복사버튼 · 이미지 확대 · 각주 · 편집 버튼 | 있음 | 없음 |
+| `.md` 옆의 그림 (상대 경로) | 보임 | 안 보임 — 브라우저가 폴더를 알려 주지 않아 파일 이름만 표시 |
+| 웹 주소(`https://…`)로 넣은 그림 | 그 주소에서 받아 옴 | 그 주소에서 받아 옴 |
 
 ## 🚀 세 가지 사용법
 
@@ -38,7 +49,7 @@ VS Code / Cursor는 너무 무겁다 싶을 때. 스크립트 한 개 + 작은 �
 [`universal/md-viewer.html`](universal/md-viewer.html) 과 그 옆 `marked.min.js` 를 같은 폴더에 두고,
 `md-viewer.html` 을 브라우저로 열기 → **`.md` 파일을 끌어다 놓거나 "파일 열기"**.
 
-> 폰(사파리·크롬)·맥북·윈도우 전부 동일하게 동작. 두 파일만 같이 있으면 오프라인으로도 됩니다.
+> 폰(사파리·크롬)·맥북·윈도우 전부 동일하게 동작. 두 파일만 같이 있으면 오프라인으로도 됩니다 — 수식 표시만 인터넷이 필요하고, 없으면 수식은 TeX 원문으로 보입니다.
 
 ### ② Windows 네이티브 — 탐색기 더블클릭 연결
 
@@ -92,9 +103,12 @@ icon.ico          앱 아이콘 (MD-cat)
 launcher.cs       Windows Open-with 런처 → md_view.py 실행
 md_edit.cs        Windows mdedit: 프로토콜 핸들러
 build/register/unregister.ps1   Windows 빌드·등록·해제
+update.ps1        Windows 업데이트 (바뀐 파일만 받아 적용)
 editor.txt        편집 버튼이 열 편집기 (Windows)
 mac/setup_mac.command           macOS 셋업
 universal/md-viewer.html        설치 없는 1파일 뷰어 (+ marked.min.js)
+vendor/tex-svg.js               MathJax 번들 — 네이티브의 오프라인 수식 렌더
+tests/                          테스트 (pytest · node tests/*_smoke.js)
 ```
 
 ## 라이선스 / 크레딧
