@@ -5,6 +5,7 @@ Under mono on Linux ``C:\\notes\\a.md`` is an ordinary file name in the current
 folder, which is enough to run the real program end to end.
 """
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +13,17 @@ from pathlib import Path
 from urllib.parse import quote
 
 from winlib import MCS, MONO, ROOT, compile_cs, fake_program, read_log
+
+
+class NoShell(unittest.TestCase):
+    def test_programs_are_started_without_the_shell(self):
+        # mono behaves the same either way, so this can only look at the source.
+        for source in ("md_edit.cs", "launcher.cs"):
+            with self.subTest(source=source):
+                code = (ROOT / source).read_text(encoding="utf-8")
+                starts = code.count("new ProcessStartInfo")
+                self.assertEqual(re.findall(r"UseShellExecute = (\w+)", code), ["false"] * starts)
+                self.assertEqual(code.count("Process.Start("), starts)
 
 
 @unittest.skipUnless(MCS and MONO and os.name == "posix", "needs mcs and mono")
@@ -32,10 +44,10 @@ class MdEdit(unittest.TestCase):
         self.log = self.dir / "log"
         fake_program(self.dir / "bin" / "notepad.exe", self.log)
 
-    def edit(self, *args, opens: bool, env=None):
+    def edit(self, *args, opens: bool, env=None, cwd=None):
         self.log.unlink(missing_ok=True)
         result = subprocess.run(
-            [MONO, str(self.dir / "md_edit.exe"), *args], cwd=self.dir,
+            [MONO, str(self.dir / "md_edit.exe"), *args], cwd=cwd or self.dir,
             env={**os.environ, "LC_ALL": "C.UTF-8",
                  "PATH": f"{self.dir / 'bin'}:{os.environ['PATH']}", **(env or {})},
             capture_output=True, text=True, encoding="utf-8")
@@ -69,6 +81,12 @@ class MdEdit(unittest.TestCase):
                 self.assertEqual((result.returncode, log), (1, []))
                 self.assertIn("열지 않았습니다", result.stderr)
 
+    def test_empty_link_is_not_reported_as_a_bad_path(self):
+        # What md_view.py puts on the edit button of its message page.
+        result, log = self.edit("mdedit:", opens=False)
+        self.assertEqual((result.returncode, log), (1, []))
+        self.assertIn("편집할 파일이 없습니다", result.stderr)
+
     def test_rejects_missing_file_double_encoding_and_extra_arguments(self):
         (self.dir / "C:\\a.md").touch()
         for args in (["mdedit:C%3A%5Cmissing.md"], ["mdedit:C%253A%255Ca.md"],
@@ -76,6 +94,20 @@ class MdEdit(unittest.TestCase):
             with self.subTest(args=args):
                 result, log = self.edit(*args, opens=False)
                 self.assertEqual((result.returncode, log), (1, []))
+
+    def test_ignores_programs_in_the_starting_folder(self):
+        start = self.dir / "start"
+        start.mkdir()
+        (start / "C:\\a.md").touch()
+        for name in ("notepad.exe", "ed.exe"):
+            fake_program(start / name, self.dir / "planted")
+        fake_program(self.dir / "bin" / "ed.exe", self.log)
+        for editor in ("notepad.exe", "ed.exe"):
+            with self.subTest(editor=editor):
+                (self.dir / "editor.txt").write_text(editor, encoding="utf-8")
+                _, log = self.edit("mdedit:C%3A%5Ca.md", opens=True, cwd=start)
+                self.assertEqual(log, [editor + "|C:\\a.md"])
+        self.assertFalse((self.dir / "planted").exists())
 
     def edit_with(self, editor_txt, env=None):
         """Open a valid file with this editor.txt; return stderr and the log."""

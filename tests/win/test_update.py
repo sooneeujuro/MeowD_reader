@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -18,7 +19,7 @@ Add-Type -Namespace Win32 -Name Shell -MemberDefinition 'public static void SHCh
 function Add-Type {}
 function Start-Process {}
 function Invoke-RestMethod($Uri, [switch]$UseBasicParsing) {
-    if ($env:OFFLINE) { throw 'no network' }
+    if ($env:OFFLINE) { throw $env:OFFLINE }
     if ($Uri -like '*/commits/main') { return '{"sha":"c0ffee","commit":{"tree":{"sha":"7ree"}}}' | ConvertFrom-Json }
     if ($Uri -like '*/git/trees/7ree`?*') { return Get-Content "$PSScriptRoot/tree.json" -Raw | ConvertFrom-Json }
     throw "unexpected $Uri"
@@ -26,6 +27,7 @@ function Invoke-RestMethod($Uri, [switch]$UseBasicParsing) {
 function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
     if ($env:OFFLINE) { throw 'no network' }
     if ($Uri -notmatch '/MeowD_reader/(?:c0ffee|main)/(.+)$') { throw "unexpected $Uri" }
+    Add-Content "$PSScriptRoot/requested" $Uri
     if ($Matches[1] -eq $env:FAILS) { throw "404 $Uri" }
     Copy-Item "$PSScriptRoot/remote/$($Matches[1])" $OutFile
 }
@@ -57,6 +59,7 @@ class Update(unittest.TestCase):
             os.utime(path, (1, 1))
         for exe in ("md_view.exe", "md_edit.exe"):
             self.put(f"app/{exe}", "built")
+            os.utime(self.app / exe, (1000, 1000))  # older than anything a test writes
         self.put("harness.ps1", HARNESS)
         self.publish()
 
@@ -67,6 +70,8 @@ class Update(unittest.TestCase):
         """List the current remote files the way GitHub's tree API does."""
         tree = []
         for name in NAMES:
+            if not (self.dir / "remote" / name).exists():
+                continue
             data = (self.dir / "remote" / name).read_bytes()
             sha = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
             tree.append({"path": name, "type": "blob", "sha": sha})
@@ -87,6 +92,7 @@ class Update(unittest.TestCase):
         for word in ("최신입니다", "완료", "BUILD RAN"):
             self.assertNotIn(word, out)
         self.assertEqual(self.snapshot(), before)
+        return out
 
     def test_up_to_date(self):
         code, out = self.update()
@@ -95,7 +101,13 @@ class Update(unittest.TestCase):
         self.assertNotIn("BUILD RAN", out)
 
     def test_offline_is_a_failure(self):
-        self.assert_refused(OFFLINE="1")
+        self.assertNotIn("요청 한도", self.assert_refused(OFFLINE="no network"))
+
+    def test_rate_limit_is_explained(self):
+        for message in ("The remote server returned an error: (403) Forbidden.",
+                        "Response status code does not indicate success: 429 (Too Many Requests)."):
+            with self.subTest(message=message):
+                self.assertIn("요청 한도", self.assert_refused(OFFLINE=message))
 
     def test_one_failed_download_changes_nothing(self):
         self.put("remote/md_view.py", "new engine")
@@ -117,6 +129,21 @@ class Update(unittest.TestCase):
         self.assertNotIn("BUILD RAN", out)
         self.assertEqual((self.app / "md_view.py").read_text(), "new engine")
 
+    def test_updates_itself(self):
+        new = (ROOT / "update.ps1").read_text(encoding="utf-8") + "# newer\n"
+        self.put("remote/update.ps1", new)
+        self.publish()
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.app / "update.ps1").read_bytes(), new.encode("utf-8"))
+
+    def test_downloads_everything_from_the_resolved_commit(self):
+        self.update()
+        urls = (self.dir / "requested").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(urls), len(NAMES) - 1)     # the math bundle is there already
+        for url in urls:
+            self.assertIn("/c0ffee/", url)
+
     def test_failed_build_is_retried_not_reported_as_up_to_date(self):
         self.put("remote/launcher.cs", "new launcher")
         self.publish()
@@ -127,6 +154,26 @@ class Update(unittest.TestCase):
         self.assertIn("BUILD RAN", out)
         self.assertNotIn("최신입니다", out)
         self.assertIn("이미 최신입니다", self.update()[1])
+
+    def test_changed_source_is_built_even_if_the_exe_is_dated_ahead(self):
+        ahead = time.time() + 86400
+        for name in ("launcher.cs", "md_edit.cs", "icon.ico"):
+            with self.subTest(name=name):
+                for exe in ("md_view.exe", "md_edit.exe"):
+                    os.utime(self.app / exe, (ahead, ahead))
+                self.put(f"remote/{name}", "new " + name)
+                self.publish()
+                code, out = self.update()
+                self.assertEqual(code, 0, out)
+                self.assertIn("BUILD RAN", out)
+
+    def test_missing_icon_does_not_stop_the_update(self):
+        (self.app / "icon.ico").unlink()
+        (self.dir / "remote" / "icon.ico").unlink()
+        self.publish()
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertIn("이미 최신입니다", out)
 
     def test_fetches_missing_math_bundle(self):
         (self.app / "vendor" / "tex-svg.js").unlink()

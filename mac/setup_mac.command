@@ -30,6 +30,10 @@ echo "▶ 라이브러리 설치 (markdown, pygments)…"
 VENV="$HOME/Library/Application Support/MeowD reader/venv"
 if "$PY" -c 'import markdown, pygments' 2>/dev/null; then
   echo "✓ 이미 설치됨"
+elif "$VENV/bin/python" -c 'import markdown, pygments' 2>/dev/null; then
+  # 지난번에 만든 가상환경이 멀쩡하면 그대로 쓴다 (아래 --clear 는 못 쓰게 된 것만 지운다).
+  PY="$VENV/bin/python"
+  echo "✓ 이미 설치됨 (전용 가상환경): $VENV"
 elif "$PY" -m pip install --user --quiet markdown pygments 2>/dev/null; then
   echo "✓ 설치됨 (--user)"
 elif "$PY" -m venv --clear "$VENV" && "$VENV/bin/python" -m pip install --quiet markdown pygments; then

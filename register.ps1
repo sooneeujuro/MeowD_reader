@@ -61,7 +61,8 @@ Remove-Item -Path 'HKCU:\Software\Classes\Applications\md_view.py' -Recurse -For
 #    b) the UserChoice default, but only while it still names that ProgID; any
 #       other value is the user's own pick and stays (may be ACL-locked; ignore if so)
 $choice = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice'
-if ((Get-ItemProperty -Path $choice -Name ProgId -ErrorAction SilentlyContinue).ProgId -eq 'Applications\md_view.py') {
+$current = Get-ItemProperty -Path $choice -Name ProgId -ErrorAction SilentlyContinue
+if ($current -and $current.ProgId -eq 'Applications\md_view.py') {
     try {
         Remove-Item -Path $choice -Force -ErrorAction Stop
         Write-Host "[i] 깨진 .md 기본값(UserChoice) 제거됨." -ForegroundColor DarkGray

@@ -26,8 +26,14 @@ internal static class MdViewLauncher
         var sb = new StringBuilder(Quote(script));
         foreach (string a in args) { sb.Append(' ').Append(Quote(a)); }
 
+        // Explorer starts us in the document's folder, and Windows looks for a
+        // bare program name in the current folder before PATH. Leave it, or a
+        // pythonw.exe lying next to the document would be run.
+        Environment.CurrentDirectory = exeDir;
+
         // Prefer the windowless launchers so no console window flashes. The
-        // bare names are resolved via PATH; whichever starts first wins.
+        // bare names are looked up in this program's folder, the system folders
+        // and PATH; whichever starts first wins.
         string[] candidates =
         {
             @"C:\Windows\pyw.exe",   // py launcher (windowless), all-users python.org install
