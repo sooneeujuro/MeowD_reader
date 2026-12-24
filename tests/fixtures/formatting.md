@@ -10,6 +10,9 @@
 ![옆 파일 그림](pic.svg){: width="48" }
 <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiBmaWxsPSIjODg4Ii8+PC9zdmc+" alt="문서에 든 그림" width="24" height="24">
 
+크기를 준 그림 <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCI+PHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiBmaWxsPSIjODg4Ii8+PC9zdmc+" alt="크기를 준 그림" style="width:60px"> 과
+<span style="color:red; background-color:#FFEE00">색을 준 글씨</span>.
+
 | 왼쪽 | 오른쪽 |
 |:-----|-------:|
 | 가   | 나     |

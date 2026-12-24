@@ -231,6 +231,13 @@ _ATTRIBUTE = (r'(?:class|title|lang|alt|abbr|datetime|id|name|href|src|width|hei
               r'|type|scope|open|reversed)="[^"<>]*"')
 
 
+# An inline style says at most how wide or high something is, what colour it
+# has and how its text is aligned.
+_DECLARATION = (r"(?:text-align: (?:left|right|center|justify)"
+                r"|(?:width|height|max-width): (?:auto|0|[0-9]+(?:\.[0-9]+)?(?:px|%|em|rem|pt|cm|mm|in|vw|vh))"
+                r"|(?:color|background-color): (?:[a-z]+|#[0-9a-f]+));")
+
+
 def assert_harmless(markup):
     """The markup has only allowlisted tags and attributes, and safe addresses."""
     tag = "(?:" + "|".join(sorted(md_view._SAFE_TAGS, key=len, reverse=True)) + ")"
@@ -241,7 +248,7 @@ def assert_harmless(markup):
         value = html.unescape(value)
         address = re.sub(r"[\x00-\x20]", "", value).lower()
         if name == "style":
-            assert re.fullmatch(r"text-align: (left|right|center|justify);", value), markup
+            assert re.fullmatch(rf"{_DECLARATION}(?: {_DECLARATION})*", value), markup
         elif name == "src":
             assert tag == "img", markup
             assert not address.startswith(("javascript:", "vbscript:", "mdedit:")), markup
@@ -277,19 +284,46 @@ def test_scripts_frames_and_styles_are_dropped_with_their_content():
     assert "send" in body  # a tag that is merely not allowed keeps its text
 
 
-def test_event_handlers_and_inline_styles_are_dropped():
+def test_event_handlers_and_styles_that_restyle_are_dropped():
     _, body, _ = render(
         '<img src="a.png" onerror="alert(1)" ONLOAD=alert(2)>\n\n'
         '<div onclick="alert(3)" style="position:fixed;top:0">box</div>\n\n'
         '<details open ontoggle="alert(4)"><summary>s</summary>d</details>\n\n'
-        '## Heading {: onclick="alert(5)" style="color:red" }\n\n'
+        '## Heading {: onclick="alert(5)" style="display:none" }\n\n'
         '![x](b.png){: onerror="alert(6)" }\n')
     assert_harmless(body)
-    assert "alert" not in body and "position" not in body and "color:red" not in body
+    assert "alert" not in body and "position" not in body and "display" not in body
     assert '<img src="a.png">' in body and "<div>box</div>" in body
     assert '<details open=""><summary>s</summary>d</details>' in body
     assert '<h2 id="heading">Heading</h2>' in body
     assert '<img alt="x" src="b.png">' in body
+
+
+def test_an_inline_style_keeps_size_colour_and_alignment_only():
+    _, body, _ = render(
+        '<img src="a.png" style="width:60px">\n\n'
+        '<img src="b.png" style="WIDTH: 50% ; height:auto; max-width:30.5em">\n\n'
+        '<span style="color:red; background-color:#FFEE00">coloured</span>\n\n'
+        '<div style="position:fixed;top:0;width:10px;background:url(javascript:alert(1))">box</div>\n\n'
+        '## Heading {: style="color:blue;display:none" }\n\n'
+        "| a | b |\n|:--|--:|\n| 1 | 2 |\n")
+    assert_harmless(body)
+    for kept in ('<img src="a.png" style="width: 60px;">',
+                 '<img src="b.png" style="width: 50%; height: auto; max-width: 30.5em;">',
+                 '<span style="color: red; background-color: #ffee00;">coloured</span>',
+                 '<div style="width: 10px;">box</div>',
+                 '<h2 id="heading" style="color: blue;">Heading</h2>',
+                 '<th style="text-align: left;">a</th>', '<td style="text-align: right;">2</td>'):
+        assert kept in body, kept
+    # a declaration of another kind, or with a value of another shape, is left out
+    for value in ("", "position:fixed", "display:none", "font-size:200px", "float:right",
+                  "width:60", "width:-5px", "width:1e9px", "width:999999px", "width:60px !important",
+                  "width:calc(100% + 60px)", "width:expression(alert(1))", "width:60px /* x */",
+                  "color:url(x)", "color:var(--bg)", "color:rgb(1,2,3)", "color:#12", "color:\xa0red",
+                  "c\\6f lor:red", "color:r\\65 d", "bac\u212aground-color:red", "-moz-binding:url(x)",
+                  "background:url(javascript:alert(1))", "background-image:url(x.png)", "x:'"):
+        assert md_view._clean_attribute("div", "style", value) is None, value
+    assert md_view._clean_attribute("div", "style", "top:0;; Color : Red ;x:';HEIGHT:3in") == "color: red; height: 3in;"
 
 
 def test_links_and_images_cannot_carry_script_addresses():
@@ -330,6 +364,8 @@ def test_ordinary_formatting_survives():
                  "<details><summary>더 보기</summary>접힌 내용</details>",
                  '<img alt="옆 파일 그림" src="pic.svg" width="48">',
                  'alt="문서에 든 그림" width="24" height="24">',
+                 'alt="크기를 준 그림" style="width: 60px;">',
+                 '<span style="color: red; background-color: #ffee00;">색을 준 글씨</span>',
                  '<th style="text-align: left;">왼쪽</th>', '<td style="text-align: right;">나</td>',
                  '<sup id="fnref:1"><a class="footnote-ref" href="#fn:1">1</a></sup>',
                  '<li id="fn:1">', '<div class="codehilite"><pre><span></span><code>',
@@ -382,7 +418,8 @@ def test_sanitizer_output_keeps_its_shape_for_arbitrary_input():
               "title", "template", "noscript", "xmp", "plaintext", "details", "input", "table",
               "td", "pre", "code", "mtext", "mglyph", "foreignObject", "onerror", "onclick",
               "href", "src", "style", "id", "class", "name", "type", "checkbox", "javascript:",
-              "data:", "data:image/png", "mdedit:", "mdv-zoom", "text-align:left", "alert(1)", "x"]
+              "data:", "data:image/png", "mdedit:", "mdv-zoom", "text-align:left", "width:60px",
+              "color:#f00", "position:fixed", "url(x)", "alert(1)", "x"]
     rng = random.Random(20240229)
     for _ in range(3000):
         markup = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 40)))

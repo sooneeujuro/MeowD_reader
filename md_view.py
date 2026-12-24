@@ -286,7 +286,17 @@ _URL_LEADING = "".join(map(chr, range(0x21)))
 _DATA_IMAGE_RE = re.compile(r"data:image/[a-z0-9.+\-]+[;,]", re.I)
 _NUMBER_RE = re.compile(r"[+-]?[0-9]{1,5}%?")
 _COLOR_RE = re.compile(r"#?[0-9a-zA-Z]{1,24}")
-_TEXT_ALIGN_RE = re.compile(r"\s*text-align\s*:\s*(left|right|center|justify)\s*;?\s*", re.I)
+# What an inline style may say: how wide or high an element is (the way
+# pictures are sized in Markdown), its colours, and the alignment that Markdown
+# tables use, each with a value of the plain shape given here. A declaration of
+# any other kind or shape (position, url(..), var(..), !important ...) is left
+# out.
+_STYLE_DECLARATION_RE = re.compile(r"""[ \t\n\r\f]*(?:
+      (text-align)             [ \t\n\r\f]*:[ \t\n\r\f]* (left|right|center|justify)
+    | (width|height|max-width) [ \t\n\r\f]*:[ \t\n\r\f]*
+      (auto|0|[0-9]{1,5}(?:\.[0-9]{1,3})?(?:px|%|em|rem|pt|cm|mm|in|vw|vh))
+    | (color|background-color) [ \t\n\r\f]*:[ \t\n\r\f]* ([a-z]{3,24}|\#[0-9a-f]{3,8})
+    )[ \t\n\r\f]*""", re.I | re.A | re.X)
 _ALIGN_VALUES = frozenset(
     "left right center justify top middle bottom baseline".split())
 _TEXT_ATTRS = frozenset("class title lang alt abbr datetime".split())
@@ -321,6 +331,16 @@ def _safe_image(url: str) -> bool:
     return scheme in _IMAGE_SCHEMES or len(scheme) == 1
 
 
+def _clean_style(value: str):
+    """The declarations of an inline style that may stay, or None."""
+    kept = []
+    for declaration in value.split(";"):
+        m = _STYLE_DECLARATION_RE.fullmatch(declaration)
+        if m:  # the two groups of the alternative that matched: name and value
+            kept.append(f"{m.group(m.lastindex - 1).lower()}: {m.group(m.lastindex).lower()};")
+    return " ".join(kept) or None
+
+
 def _clean_attribute(tag: str, name: str, value: str):
     """Value to keep for one attribute of an allowed tag, or None to drop it."""
     if name in _TEXT_ATTRS:
@@ -336,9 +356,8 @@ def _clean_attribute(tag: str, name: str, value: str):
         return value if _NUMBER_RE.fullmatch(value) else None
     if name in ("align", "valign"):
         return value.lower() if value.lower() in _ALIGN_VALUES else None
-    if name == "style":  # only what Markdown tables use for column alignment
-        m = _TEXT_ALIGN_RE.fullmatch(value)
-        return f"text-align: {m.group(1).lower()};" if m else None
+    if name == "style":
+        return _clean_style(value)
     if name == "dir":
         return value.lower() if value.lower() in ("ltr", "rtl", "auto") else None
     if name == "color" and tag == "font":

@@ -136,9 +136,12 @@ async function provoke(page) {
   await page.waitForTimeout(300);
 }
 
+// What an inline style may still say: a size, a colour, the alignment of text.
+const STYLE = /^(?:(?:text-align: (?:left|right|center|justify)|(?:width|height|max-width): (?:auto|0|[\d.]+(?:px|%|em|rem|pt|cm|mm|in|vw|vh))|(?:color|background-color): (?:[a-z]+|#[\da-f]+));(?: (?=.)|$))*$/;
+
 // What a hostile document left in the page. Typeset formulas, the copy buttons
 // and the zoom cursor on images are the viewer's own additions.
-const leftovers = page => page.evaluate(() => {
+const leftovers = page => page.evaluate(style => {
   const active = 'script,style,link,meta,base,iframe,object,embed,form,button,textarea,select,svg,math,template,video,audio,marquee,noscript,title,x-unknown';
   const fromDocument = [...document.querySelectorAll('.md-body *, .toc-col *')].filter(el => !el.closest('mjx-container') && !el.matches('button.copy-btn'));
   const attributes = [];
@@ -146,7 +149,7 @@ const leftovers = page => page.evaluate(() => {
     for (const a of el.attributes) {
       const address = a.value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
       if (/^on/i.test(a.name) || ['srcdoc', 'action', 'formaction'].includes(a.name)
-          || (a.name === 'style' && !/^text-align: \w+;$/.test(a.value) && !(el.localName === 'img' && a.value === 'cursor: zoom-in;'))
+          || (a.name === 'style' && !new RegExp(style).test(el.localName === 'img' ? a.value.replace(/ ?cursor: zoom-in;$/, '') : a.value))
           || /^(javascript|vbscript|mdedit):/.test(address)
           || (/^data:/.test(address) && !(a.name === 'src' && /^data:image\//.test(address))))
         attributes.push(el.localName + ' ' + a.name + '=' + a.value.slice(0, 40));
@@ -168,7 +171,7 @@ const leftovers = page => page.evaluate(() => {
     formulas: document.querySelectorAll('.md-body mjx-container').length,
     formulaLinks: document.querySelectorAll('.md-body mjx-container a').length,
   };
-});
+}, STYLE.source);
 
 async function hostile(browser, tmp) {
   const fixture = path.join(FIXTURES, 'hostile.md');
@@ -224,6 +227,8 @@ async function formatting(browser, tmp) {
       tags: ['br', 'sub', 'sup', 'kbd', 'mark', 'span.note[title]', 'div[align=center]', 'details > summary',
         'table th', 'sup > a.footnote-ref', '.footnote li', 'li.task input', '.codehilite pre code span'].filter(sel => !count(sel)),
       images: [...body.querySelectorAll('img')].map(img => img.naturalWidth),
+      styled: [body.querySelector('img[style*=width]'), body.querySelector('span[style*=color]')].map(el => el
+        ? [el.getAttribute('style'), el.getBoundingClientRect().width, getComputedStyle(el).color, getComputedStyle(el).backgroundColor].join(' / ') : 'missing'),
       align: getComputedStyle(body.querySelector('td:last-child')).textAlign,
       code: [...body.querySelectorAll('code')].map(c => c.textContent.trim()),
       formulas: count('mjx-container'),
@@ -232,7 +237,9 @@ async function formatting(browser, tmp) {
     };
   });
   check('ordinary formatting tags survive', r.tags.length === 0, r.tags);
-  check('an image next to the file and one inside the document both load', r.images.join() === '48,24', r.images);
+  check('an image next to the file and those inside the document load', r.images.join() === '48,24,24', r.images);
+  check('an inline style keeps the size of a picture and the colour of text', r.styled[0].startsWith('width: 60px; cursor: zoom-in; / 60 / ')
+    && r.styled[1].startsWith('color: red; background-color: #ffee00; / ') && r.styled[1].endsWith(' / rgb(255, 0, 0) / rgb(255, 238, 0)'), r.styled);
   check('table alignment is kept', r.align === 'right', r.align);
   check('angle brackets in code stay text', r.code.join('|') === 'a < b && c > d|<p class="x">꺾쇠 &amp; 태그</p>', r.code);
   check('formulas with < and > are typeset', r.formulas === 3 && !r.rawMath, [r.formulas, r.rawMath]);
