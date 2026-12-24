@@ -4,8 +4,10 @@ Run from the repository root:  pip install -r tests/requirements.txt && pytest
 """
 
 import html
+import os
 import random
 import re
+import time
 from pathlib import Path
 
 import md_view
@@ -441,3 +443,58 @@ def test_main_reads_bom_and_cp949_files(tmp_path, monkeypatch):
              for url in opened]
     assert '<h1 id="bom-제목">BOM 제목</h1>' in pages[0]
     assert '<h1 id="한글-제목">한글 제목</h1>' in pages[1]
+
+
+# --- rendered copies in the temp folder -----------------------------------------
+
+def test_old_rendered_pages_are_removed_at_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(md_view.webbrowser, "open", lambda url: None)
+    monkeypatch.setattr(md_view.tempfile, "tempdir", str(tmp_path / "tmp"))
+    src = tmp_path / "doc.md"
+    src.write_text("# Title\n", encoding="utf-8")
+    assert md_view.main([str(src)]) == 0          # first start: no folder yet
+    out = tmp_path / "tmp" / "md-viewer"
+    (own_page,) = [p.name for p in out.iterdir()]
+
+    def put(name, days_old):
+        path = out / name
+        path.write_text("old", encoding="utf-8")
+        stamp = time.time() - days_old * 86400
+        os.utime(path, (stamp, stamp))
+
+    put("0123456789ab.html", 10)       # a page of this viewer, long unused
+    put("_message.html", 10)           # its error page
+    put("fedcba987654.html", 1)        # opened yesterday
+    put("notes.txt", 10)               # not this viewer's files
+    put("keep-me.html", 10)
+    put("0123456789abcdef.html", 10)
+    (out / "aaaaaaaaaaaa.html").mkdir()
+    stale = time.time() - 10 * 86400
+    os.utime(out / "aaaaaaaaaaaa.html", (stale, stale))
+    os.utime(out / own_page, (stale, stale))      # the document itself is written anew
+
+    assert md_view.main([str(src)]) == 0
+    assert sorted(p.name for p in out.iterdir()) == sorted([
+        own_page, "fedcba987654.html", "notes.txt", "keep-me.html",
+        "0123456789abcdef.html", "aaaaaaaaaaaa.html"])
+    assert (out / own_page).stat().st_mtime > time.time() - 60
+
+
+def test_cleaning_up_follows_no_links_and_survives_a_missing_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(md_view.tempfile, "tempdir", str(tmp_path / "nowhere"))
+    md_view._remove_old_pages()                   # no folder: nothing to do
+    monkeypatch.setattr(md_view.tempfile, "tempdir", str(tmp_path))
+    out = tmp_path / "md-viewer"
+    out.mkdir()
+    target = tmp_path / "elsewhere.html"
+    target.write_text("someone else's file", encoding="utf-8")
+    stale = time.time() - 10 * 86400
+    os.utime(target, (stale, stale))
+    try:
+        (out / "0123456789ab.html").symlink_to(target)
+    except (OSError, NotImplementedError):        # no symlinks on this system
+        return
+    md_view._remove_old_pages()
+    assert target.read_text(encoding="utf-8") == "someone else's file"
+    assert (out / "0123456789ab.html").is_symlink()
+

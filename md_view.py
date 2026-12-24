@@ -26,10 +26,12 @@ from __future__ import annotations
 import hashlib
 import html
 import locale
+import os
 import secrets
 import string
 import sys
 import tempfile
+import time
 import unicodedata
 import webbrowser
 from html.parser import HTMLParser
@@ -773,7 +775,35 @@ def _decode_markdown(data: bytes) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+_KEEP_DAYS = 3  # a rendered page not opened again for this long is removed
+_OWN_PAGE_RE = re.compile(r"(?:[0-9a-f]{12}|_message)\.html")
+
+
+def _remove_old_pages() -> None:
+    """Delete the rendered pages this viewer left in the temp folder long ago.
+
+    Every opened document is written to ``<temp>/md-viewer`` as a complete
+    copy and nothing else ever removes it. Only files with the names this
+    script gives its pages are touched, and only when they were last written
+    more than ``_KEEP_DAYS`` days ago; opening a document writes its page anew.
+    """
+    limit = time.time() - _KEEP_DAYS * 86400
+    try:
+        entries = list(os.scandir(Path(tempfile.gettempdir()) / "md-viewer"))
+    except OSError:  # nothing has been rendered yet
+        return
+    for entry in entries:
+        try:
+            if (_OWN_PAGE_RE.fullmatch(entry.name)
+                    and entry.is_file(follow_symlinks=False)
+                    and entry.stat(follow_symlinks=False).st_mtime < limit):
+                os.unlink(entry.path)
+        except OSError:  # in use or already gone: the next start tries again
+            pass
+
+
 def main(argv: list[str]) -> int:
+    _remove_old_pages()
     if not argv:
         _open_message("열 .md 파일이 지정되지 않았습니다.", "md_view.py <file.md>")
         return 2
