@@ -52,6 +52,33 @@ def test_repeated_and_empty_headings_stay_unique():
         "가", "가-1", "a", "a-1", "가-1-1", "section", "section-1"]
 
 
+# --- task lists -----------------------------------------------------------------
+
+def test_task_items_become_disabled_checkboxes():
+    _, body, _ = render("- [ ] one\n- [x] two\n* [X] three\n- plain\n\n1. [ ] numbered\n")
+    assert body.count('<li class="task"><input type="checkbox" disabled> ') == 2
+    assert body.count('<li class="task"><input type="checkbox" disabled checked> ') == 2
+    assert "<li>plain</li>" in body
+
+
+def test_task_items_in_a_loose_list_become_checkboxes_too():
+    # Blank lines between the items make Markdown wrap each item in <p>.
+    _, body, _ = render("- [ ] one\n\n- [x] two\n\n- plain\n")
+    assert '<li class="task">\n<p><input type="checkbox" disabled> one</p>' in body
+    assert '<li class="task">\n<p><input type="checkbox" disabled checked> two</p>' in body
+    assert "<li>\n<p>plain</p>" in body
+    assert "[ ]" not in body and "[x]" not in body
+
+
+def test_square_brackets_that_are_not_task_markers_are_left_alone():
+    _, body, _ = render(
+        "para [ ] text\n\n    - [ ] in code\n\n- item with [x] inside\n- [x]no space\n")
+    assert "checkbox" not in body
+    assert "<p>para [ ] text</p>" in body
+    assert "- [ ] in code" in body
+    assert "<li>item with [x] inside</li>" in body
+
+
 # --- reading the file -----------------------------------------------------------
 
 def test_utf8_bom_is_dropped_so_the_first_line_stays_a_heading():

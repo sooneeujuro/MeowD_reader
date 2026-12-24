@@ -89,11 +89,30 @@ async function anchors(browser, tmp) {
   await ctx.close();
 }
 
+async function tasks(browser, tmp) {
+  const { ctx, page } = await open(browser, render(tmp, path.join(FIXTURES, 'tasks.md')));
+  const r = await page.evaluate(() => {
+    const items = [...document.querySelectorAll('.md-body li.task')];
+    return {
+      boxes: items.filter(li => li.querySelector('input[type=checkbox][disabled]')).length,
+      checked: document.querySelectorAll('.md-body li.task input:checked').length,
+      bullets: items.map(li => getComputedStyle(li).listStyleType).filter(s => s !== 'none'),
+      plain: document.querySelectorAll('.md-body li:not(.task)').length,
+      text: document.querySelector('.md-body').innerText,
+    };
+  });
+  check('tight, loose and numbered task items all get a checkbox', r.boxes === 6 && r.checked === 2 && r.plain === 2, r);
+  check('task items have no list bullet', r.bullets.length === 0, r.bullets);
+  check('no "[ ]" marker is left in the text', !/\[[ xX]\]/.test(r.text), r.text);
+  await ctx.close();
+}
+
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mdv-smoke-'));
   const browser = await chromium.launch();
   try {
     await anchors(browser, tmp);
+    await tasks(browser, tmp);
   } finally {
     await browser.close();
     fs.rmSync(tmp, { recursive: true, force: true });

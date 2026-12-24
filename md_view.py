@@ -229,13 +229,16 @@ SCRIPT = """
 
 import re
 
-_TASK_RE = re.compile(r"<li>\s*\[([ xX])\]\s+")
+# "- [ ] item". In a loose list (blank lines between the items) Markdown wraps
+# each item in a paragraph, so the marker comes after "<li>\n<p>".
+_TASK_RE = re.compile(r"<li>(\s*<p>)?\s*\[([ xX])\]\s+")
 
 
 def _apply_task_lists(body: str) -> str:
     def repl(m: "re.Match[str]") -> str:
-        checked = " checked" if m.group(1).lower() == "x" else ""
-        return f'<li class="task"><input type="checkbox" disabled{checked}> '
+        checked = " checked" if m.group(2).lower() == "x" else ""
+        return (f'<li class="task">{m.group(1) or ""}'
+                f'<input type="checkbox" disabled{checked}> ')
     return _TASK_RE.sub(repl, body)
 
 
