@@ -16,13 +16,14 @@ from winlib import ROOT
 SETUP = ROOT / "mac" / "setup_mac.command"
 
 # Fails to import the libraries, refuses "pip --user" when asked to, and creates
-# a "venv" that is a copy of itself. Any other call goes to the real Python.
+# a "venv" that is a copy of itself, where they import once pip has installed
+# them (the "python.libs" file). Any other call goes to the real Python.
 PYTHON3 = """#!/bin/bash
 case "$*" in
-  "-c import markdown, pygments") [ -n "$HAVE_LIBS" ] ;;
+  "-c import markdown, pygments") [ -n "$HAVE_LIBS" ] || [ -e "$0.libs" ] ;;
   "-m pip install --user"*) [ -z "$MANAGED" ] ;;
-  "-m venv --clear "*) [ -z "$NO_VENV" ] && mkdir -p "$4/bin" && cp "$0" "$4/bin/python" ;;
-  "-m pip install"*) [[ "$0" == */venv/bin/python ]] ;;
+  "-m venv --clear "*) [ -z "$NO_VENV" ] && rm -rf "$4" && mkdir -p "$4/bin" && cp "$0" "$4/bin/python" ;;
+  "-m pip install"*) [ -z "$OFFLINE" ] && [[ "$0" == */venv/bin/python ]] && touch "$0.libs" ;;
   *) exec "@REAL@" "$@" ;;
 esac
 """
@@ -74,6 +75,20 @@ class SetupMac(unittest.TestCase):
         self.assertEqual(self.app_python(script), str(
             self.dir / "home/Library/Application Support/MeowD reader/venv/bin/python"))
         self.assertNotIn("실패", out.split("앱 생성")[0])
+
+    def test_second_run_keeps_a_working_venv(self):
+        first, _ = self.setup_app(MANAGED="1")
+        second, out = self.setup_app(MANAGED="1", OFFLINE="1")
+        self.assertEqual(self.app_python(second), self.app_python(first))
+        self.assertNotIn("라이브러리 설치 실패", out)
+
+    def test_second_run_rebuilds_a_broken_venv(self):
+        first, _ = self.setup_app(MANAGED="1")
+        python = Path(self.app_python(first))
+        python.unlink()     # e.g. the Python it was made from has been removed
+        second, _ = self.setup_app(MANAGED="1")
+        self.assertEqual(self.app_python(second), str(python))
+        self.assertTrue(python.exists())
 
     def test_install_failure_is_reported_and_setup_continues(self):
         script, out = self.setup_app(MANAGED="1", NO_VENV="1")
