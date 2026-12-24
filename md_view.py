@@ -26,10 +26,15 @@ from __future__ import annotations
 import hashlib
 import html
 import locale
+import os
+import secrets
+import string
 import sys
 import tempfile
+import time
 import unicodedata
 import webbrowser
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote
 
@@ -43,6 +48,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{csp}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <base href="{base_href}">
 <title>{title}</title>
@@ -52,9 +58,9 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
 <div class="toolbar">
   <span class="tb-file">{title}</span>
   <span class="tb-spacer"></span>
-  <button class="tb-btn" type="button" onclick="mdvToggleToc()" title="목차 보이기/숨기기">목차</button>
-  <button class="tb-btn" type="button" id="mdv-edit-btn" data-edit="{edit_href}" onclick="mdvEdit()" title="외부 편집기에서 열기">✎ 편집</button>
-  <button class="tb-btn" type="button" onclick="mdvToggleTheme()" title="라이트/다크 전환">◑ 테마</button>
+  <button class="tb-btn" type="button" id="mdv-toc-btn" title="목차 보이기/숨기기">목차</button>
+  <button class="tb-btn" type="button" id="mdv-edit-btn" data-edit="{edit_href}" title="외부 편집기에서 열기">✎ 편집</button>
+  <button class="tb-btn" type="button" id="mdv-theme-btn" title="라이트/다크 전환">◑ 테마</button>
 </div>
 <div class="layout">
   <aside class="toc-col">{toc}</aside>
@@ -63,7 +69,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   </main>
 </div>
 <div id="mdv-zoom" class="zoom-overlay"><img alt=""></div>
-<script>{script}</script>
+<script nonce="{nonce}">{script}</script>
 {math}
 </body>
 </html>
@@ -176,6 +182,9 @@ SCRIPT = """
       if(!blurred){ var p; try{p=decodeURIComponent(url.slice(url.indexOf(':')+1));}catch(e){p=url;} mdvToast(p); }
     },1400);
   };
+  document.getElementById('mdv-toc-btn').addEventListener('click',window.mdvToggleToc);
+  document.getElementById('mdv-edit-btn').addEventListener('click',window.mdvEdit);
+  document.getElementById('mdv-theme-btn').addEventListener('click',window.mdvToggleTheme);
   function mdvToast(path){
     var t=document.getElementById('mdv-toast');
     if(!t){ t=document.createElement('div'); t.id='mdv-toast'; document.body.appendChild(t); }
@@ -229,14 +238,229 @@ SCRIPT = """
 
 import re
 
-_TASK_RE = re.compile(r"<li>\s*\[([ xX])\]\s+")
+# "- [ ] item". In a loose list (blank lines between the items) Markdown wraps
+# each item in a paragraph, so the marker comes after "<li>\n<p>".
+_TASK_RE = re.compile(r"<li>(\s*<p>)?\s*\[([ xX])\]\s+")
 
 
 def _apply_task_lists(body: str) -> str:
     def repl(m: "re.Match[str]") -> str:
-        checked = " checked" if m.group(1).lower() == "x" else ""
-        return f'<li class="task"><input type="checkbox" disabled{checked}> '
+        checked = " checked" if m.group(2).lower() == "x" else ""
+        return (f'<li class="task">{m.group(1) or ""}'
+                f'<input type="checkbox" disabled{checked}> ')
     return _TASK_RE.sub(repl, body)
+
+
+# --- HTML sanitizer -----------------------------------------------------------
+# A document must not be able to run code in the viewer, and Markdown lets its
+# author write any HTML. So the rendered HTML is rebuilt from an allowlist:
+# only the tags and attributes named here come out, every text and attribute
+# value is escaped again, and no piece of the input is passed through as it
+# came. What the parser below makes of malformed markup therefore decides at
+# most what is shown, never what can run.
+_SAFE_TAGS = frozenset(
+    "a abbr b bdi bdo blockquote br caption center cite code col colgroup dd "
+    "del details dfn div dl dt em figcaption figure font h1 h2 h3 h4 h5 h6 hr "
+    "i img input ins kbd li mark ol p pre q rp rt ruby s samp small span strike "
+    "strong sub summary sup table tbody td tfoot th thead time tr tt u ul var "
+    "wbr".split())
+_VOID_TAGS = frozenset("br col hr img input wbr".split())
+# Dropped together with everything inside them (not text meant for reading).
+_DROP_WITH_CONTENT = frozenset(
+    "script style template title textarea xmp iframe noembed noframes noscript "
+    "plaintext svg math".split())
+_NESTING_DROPS = frozenset("svg math template".split())
+# A browser leaves <svg>/<math> again at these tags, so an unclosed "<svg>" in
+# running text must not swallow the rest of the document here either.
+_FOREIGN_BREAKOUT = frozenset(
+    "b big blockquote br center code dd div dl dt em h1 h2 h3 h4 h5 h6 hr i img "
+    "li ol p pre ruby s small span strong strike sub sup table tt u ul "
+    "var".split())
+# Addresses a link may not have: they run script in the page, or (mdedit:)
+# belong to the viewer's own edit button.
+_BLOCKED_LINK_SCHEMES = frozenset("javascript vbscript data mdedit".split())
+_IMAGE_SCHEMES = frozenset(("", "http", "https", "file"))
+_URL_SCHEME_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.\-]*(?=:)")
+_URL_IGNORED_RE = re.compile(r"[\t\n\r]")
+_URL_LEADING = "".join(map(chr, range(0x21)))
+_DATA_IMAGE_RE = re.compile(r"data:image/[a-z0-9.+\-]+[;,]", re.I)
+_NUMBER_RE = re.compile(r"[+-]?[0-9]{1,5}%?")
+_COLOR_RE = re.compile(r"#?[0-9a-zA-Z]{1,24}")
+# What an inline style may say: how wide or high an element is (the way
+# pictures are sized in Markdown), its colours, and the alignment that Markdown
+# tables use, each with a value of the plain shape given here. A declaration of
+# any other kind or shape (position, url(..), var(..), !important ...) is left
+# out.
+_STYLE_DECLARATION_RE = re.compile(r"""[ \t\n\r\f]*(?:
+      (text-align)             [ \t\n\r\f]*:[ \t\n\r\f]* (left|right|center|justify)
+    | (width|height|max-width) [ \t\n\r\f]*:[ \t\n\r\f]*
+      (auto|0|[0-9]{1,5}(?:\.[0-9]{1,3})?(?:px|%|em|rem|pt|cm|mm|in|vw|vh))
+    | (color|background-color) [ \t\n\r\f]*:[ \t\n\r\f]* ([a-z]{3,24}|\#[0-9a-f]{3,8})
+    )[ \t\n\r\f]*""", re.I | re.A | re.X)
+_ALIGN_VALUES = frozenset(
+    "left right center justify top middle bottom baseline".split())
+_TEXT_ATTRS = frozenset("class title lang alt abbr datetime".split())
+_NUMBER_ATTRS = frozenset(
+    "width height colspan rowspan span start value size border cellpadding "
+    "cellspacing".split())
+_RESERVED_ID_PREFIX = "mdv-"  # ids of the viewer's own toolbar and overlays
+# Text in these is shown as it was typed; math is not typeset there.
+_VERBATIM_TAGS = frozenset("pre code kbd samp tt".split())
+
+
+def _url_scheme(url: str) -> str:
+    """Scheme of a URL as a browser reads it, lower-case ("" when relative).
+
+    Browsers skip control characters and spaces in front of a URL and tabs and
+    line breaks anywhere in it, so ``" java\\tscript:"`` is ``javascript:``.
+    """
+    m = _URL_SCHEME_RE.match(_URL_IGNORED_RE.sub("", url).lstrip(_URL_LEADING))
+    return m.group(0).lower() if m else ""
+
+
+def _safe_link(url: str) -> bool:
+    return _url_scheme(url) not in _BLOCKED_LINK_SCHEMES
+
+
+def _safe_image(url: str) -> bool:
+    scheme = _url_scheme(url)
+    if scheme == "data":
+        return bool(_DATA_IMAGE_RE.match(
+            _URL_IGNORED_RE.sub("", url).lstrip(_URL_LEADING)))
+    # one letter is a Windows drive ("C:/figures/a.png"), not a scheme
+    return scheme in _IMAGE_SCHEMES or len(scheme) == 1
+
+
+def _clean_style(value: str):
+    """The declarations of an inline style that may stay, or None."""
+    kept = []
+    for declaration in value.split(";"):
+        m = _STYLE_DECLARATION_RE.fullmatch(declaration)
+        if m:  # the two groups of the alternative that matched: name and value
+            kept.append(f"{m.group(m.lastindex - 1).lower()}: {m.group(m.lastindex).lower()};")
+    return " ".join(kept) or None
+
+
+def _clean_attribute(tag: str, name: str, value: str):
+    """Value to keep for one attribute of an allowed tag, or None to drop it."""
+    if name in _TEXT_ATTRS:
+        return value
+    if name == "id" or (name == "name" and tag == "a"):
+        ok = value and not value.lower().startswith(_RESERVED_ID_PREFIX)
+        return value if ok else None
+    if name == "href" and tag == "a":
+        return value if _safe_link(value) else None
+    if name == "src" and tag == "img":
+        return value if _safe_image(value) else None
+    if name in _NUMBER_ATTRS:
+        return value if _NUMBER_RE.fullmatch(value) else None
+    if name in ("align", "valign"):
+        return value.lower() if value.lower() in _ALIGN_VALUES else None
+    if name == "style":
+        return _clean_style(value)
+    if name == "dir":
+        return value.lower() if value.lower() in ("ltr", "rtl", "auto") else None
+    if name == "color" and tag == "font":
+        return value if _COLOR_RE.fullmatch(value) else None
+    if name == "type" and tag == "ol":
+        return value if value in ("1", "a", "A", "i", "I") else None
+    if name == "scope" and tag == "th":
+        return value.lower() if value.lower() in ("row", "col", "rowgroup", "colgroup") else None
+    if (name, tag) in (("open", "details"), ("reversed", "ol")):
+        return ""
+    return None
+
+
+class _Sanitizer(HTMLParser):
+    def __init__(self, math=None) -> None:
+        super().__init__(convert_charrefs=True)
+        self.math = math            # a _MathStash: puts the math back
+        self.out: list[str] = []
+        self.open: list[str] = []   # allowed elements not closed yet
+        self.skipping = ""          # dropped element we are inside of
+        self.skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if self.skipping:
+            if tag == self.skipping and tag in _NESTING_DROPS:
+                self.skip_depth += 1
+                return
+            if not (self.skipping in ("svg", "math") and tag in _FOREIGN_BREAKOUT):
+                return
+            self.skipping = ""
+        if tag in _DROP_WITH_CONTENT:
+            self.skipping, self.skip_depth = tag, 1
+            return
+        if tag not in _SAFE_TAGS:
+            return
+        seen = {}
+        for name, value in attrs:   # like a browser, the first one counts
+            seen.setdefault(name, "" if value is None else value)
+        if tag == "input":          # only the checkbox of a task list item
+            if seen.get("type", "").lower() == "checkbox":
+                checked = " checked" if "checked" in seen else ""
+                self.out.append(f'<input type="checkbox" disabled{checked}>')
+            return
+        parts = [tag]
+        for name, value in seen.items():
+            if self.math:           # an attribute holds what was typed
+                value = self.math.resolve(value, True)
+            kept = _clean_attribute(tag, name, value)
+            if kept is not None:
+                parts.append(f'{name}="{html.escape(kept, quote=True)}"')
+        self.out.append("<" + " ".join(parts) + ">")
+        if tag not in _VOID_TAGS:
+            self.open.append(tag)
+
+    def handle_endtag(self, tag):
+        if self.skipping:
+            if tag == self.skipping:
+                self.skip_depth -= 1
+                if self.skip_depth <= 0:
+                    self.skipping = ""
+                return
+            if not (self.skipping in ("svg", "math")
+                    and (tag in ("p", "br") or tag in self.open)):
+                return
+            self.skipping = ""
+        if tag in self.open:        # an end tag that closes nothing is dropped
+            while True:
+                closed = self.open.pop()
+                self.out.append(f"</{closed}>")
+                if closed == tag:
+                    break
+
+    def handle_data(self, data):
+        if self.skipping:
+            return
+        if self.math is None:
+            self.out.append(html.escape(data, quote=False))
+        elif _VERBATIM_TAGS.isdisjoint(self.open):
+            self.out.append(self.math.markup(data))
+        else:
+            self.out.append(html.escape(self.math.resolve(data, True), quote=False))
+
+    def result(self) -> str:
+        while self.open:            # the body cannot leave its container
+            self.out.append(f"</{self.open.pop()}>")
+        return "".join(self.out)
+
+
+def _sanitize_html(html_text: str, math=None) -> str:
+    """Rebuild rendered HTML from the allowlist above.
+
+    ``math`` (a :class:`_MathStash`) puts the math back that was lifted out
+    before Markdown ran. That happens here because only here is it known
+    where a piece of text ended up: in running text it becomes a formula for
+    MathJax, in code and in attribute values it stays as it was typed.
+    """
+    parser = _Sanitizer(math)
+    try:
+        parser.feed(html_text)
+        parser.close()
+    except Exception:  # a parser failure must not open a hole
+        return html.escape(math.resolve(html_text, True) if math else html_text)
+    return parser.result()
 
 
 # --- heading anchors ----------------------------------------------------------
@@ -257,15 +481,21 @@ def _slug(text: str) -> str:
     return "".join(kept).replace(" ", "-")
 
 
-def _make_slugify():
+def _make_slugify(as_written=None):
     """Slugify callback for the ``toc`` extension (one per document).
 
     Repeated headings get ``-1``, ``-2`` ... appended, again like GitHub.
+    ``as_written`` turns the stand-ins for math in a heading back into what
+    was typed, so that ``## Energy $E_0$`` is reachable as ``#energy-e_0``.
     """
     seen: dict[str, int] = {}
 
     def slugify(value: str, separator: str = "-") -> str:
+        if as_written:
+            value = as_written(value)
         base = _slug(value) or "section"
+        if base.startswith(_RESERVED_ID_PREFIX):  # the viewer's own ids
+            base = "section-" + base
         slug = base
         while slug in seen:
             seen[base] += 1
@@ -277,21 +507,32 @@ def _make_slugify():
 
 
 # --- LaTeX math protection (so Markdown doesn't mangle $...$ before MathJax) -
-_MJ_FENCE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
-_MJ_ICODE = re.compile(r"`[^`\n]+`")
+# A fenced block (any fence length, closed by the same fence, also indented)
+# and an inline code span (any number of backticks, within one paragraph).
+_MJ_FENCE = re.compile(
+    r"^[ \t]*(`{3,}(?!`)|~{3,}(?!~))[^\n]*\n(?s:.*?)^[ \t]*\1[ \t]*$", re.M)
+_MJ_ICODE = re.compile(
+    r"(?<![\\`])(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.S)
+# "\$" is a dollar sign, not a delimiter (the backslash itself not escaped).
+_MJ_ESCAPED_DOLLAR = re.compile(r"(?<!\\)((?:\\\\)*)\\\$")
 _MJ_DISPLAY = re.compile(r"\$\$(.+?)\$\$", re.S)
-_MJ_INLINE = re.compile(r"\$([^\$\n]+?)\$")
-_MJ_CODE_TOK = re.compile(r"MJSTASHC(\d+)END")
-_MJ_MATH_TOK = re.compile(r"MJSTASHM(\d+)END")
+# Inline math has no space just inside the dollars, or one inside both (the
+# "$ \sigma^2 $" that document converters write), and no digit right after
+# the closing one: "$x_1$" is math, "$3 for a_b and $4" is not. A space
+# inside one dollar only is the mark of such an amount.
+_MJ_INLINE = re.compile(
+    r"\$((?!\s)[^\$\n]+?(?<!\s)|(?=\s)[^\$\n]+?(?<=\s))\$(?!\d)")
 # Corpus markdown sometimes embeds cross-reference links / HTML inside math,
 # e.g. ``$1.38 \times [10](#block-5-0)^{-6}$`` (the ``#`` then crashes TeX with
 # "macro parameter character #"). Strip those, escape any stray #/%, and only
 # treat a span as math when it actually looks like math (so prose accidentally
 # wrapped in stray ``$`` is left alone instead of italicised).
 _MJ_MDLINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-_MJ_HTMLTAG = re.compile(r"<[^>]+>")
+_MJ_HTMLTAG = re.compile(r"</?[a-zA-Z][^>]*>")  # a tag, not "a < b > c"
 _MJ_HASH = re.compile(r"(?<!\\)#")
 _MJ_PCT = re.compile(r"(?<!\\)%")
+_TO_LETTERS = str.maketrans("0123456789", "abcdefghij")
+_FROM_LETTERS = str.maketrans("abcdefghij", "0123456789")
 
 
 def _clean_math_links(s: str) -> str:
@@ -306,55 +547,104 @@ def _finalize_math(s: str) -> str:
     return _MJ_PCT.sub(r"\\%", _MJ_HASH.sub(r"\\#", s)).strip()
 
 
-def _protect_math(text: str) -> tuple[str, list[str]]:
+class _MathStash:
+    """The math lifted out of one document and the tokens standing in for it.
+
+    A token is a run of letters, so that Markdown, the code highlighter and
+    the heading slugs leave it in one piece, and it starts with a random
+    prefix that does not occur in the document, so that no text of the
+    document can be mistaken for one.
+    """
+
+    def __init__(self, text: str) -> None:
+        while True:
+            prefix = "".join(secrets.choice(string.ascii_uppercase) for _ in range(16))
+            if prefix not in text:
+                break
+        self._prefix = prefix
+        self._token = re.compile(prefix + "([CDM])([a-j]*)Z")
+        self.code: list[str] = []               # masked code, as written
+        self.math: list[tuple[str, str]] = []   # (as written, for MathJax)
+
+    def token(self, kind: str, index: int = 0) -> str:
+        """Stand-in for code ("C"), an escaped dollar ("D") or math ("M")."""
+        return f"{self._prefix}{kind}{str(index).translate(_TO_LETTERS)}Z"
+
+    def resolve(self, text: str, as_written: bool) -> str:
+        """Put back what the tokens in ``text`` stand for.
+
+        ``as_written`` gives the characters of the source (for code, attribute
+        values and slugs); otherwise math comes back in the ``\\(..\\)`` form
+        that MathJax typesets and an escaped dollar as a plain ``$``.
+        """
+        def put(m: "re.Match[str]") -> str:
+            kind, index = m.group(1), int(m.group(2).translate(_FROM_LETTERS) or 0)
+            if kind == "D":
+                return "\\$" if as_written else "$"
+            if kind == "C":
+                return self.code[index]
+            return self.math[index][0 if as_written else 1]
+
+        return self._token.sub(put, text)
+
+    def markup(self, text: str) -> str:
+        """``text`` as HTML for running text.
+
+        Like ``resolve(text, False)``, escaped, but an escaped dollar gets an
+        element of its own: MathJax looks for delimiters within one run of
+        text, so two escaped dollars in a row are not a ``$$`` delimiter.
+        """
+        out, last = [], 0
+        for m in self._token.finditer(text):
+            out.append(html.escape(text[last:m.start()], quote=False))
+            out.append("<span>$</span>" if m.group(1) == "D" else
+                       html.escape(self.resolve(m.group(0), False), quote=False))
+            last = m.end()
+        out.append(html.escape(text[last:], quote=False))
+        return "".join(out)
+
+    def unmask_code(self, text: str) -> str:
+        """Put the masked code back and leave the other tokens in place."""
+        return self._token.sub(
+            lambda m: self.resolve(m.group(0), True) if m.group(1) == "C" else m.group(0), text)
+
+
+def _protect_math(text: str) -> tuple[str, _MathStash]:
     """Lift math spans out of the text before Markdown runs.
 
     Code (fenced + inline) is masked first so a ``$`` inside code is left
-    alone. ``$$..$$`` / ``$..$`` become opaque alphanumeric tokens that
-    survive Markdown unchanged; :func:`_restore_math` turns them back into
-    MathJax ``\\[..\\]`` / ``\\(..\\)`` after conversion.
+    alone, and ``\\$`` is taken as a literal dollar. ``$$..$$`` / ``$..$``
+    become opaque tokens that survive Markdown unchanged; the sanitizer puts
+    them back afterwards (:meth:`_MathStash.resolve`). Code that cannot be
+    recognised here (an indented block, raw ``<pre>``) is handled there too:
+    a token that ends up in code or in an attribute value turns back into
+    what was typed.
     """
-    codes: list[str] = []
+    stash = _MathStash(text)
 
     def mask_code(m: "re.Match[str]") -> str:
-        codes.append(m.group(0))
-        return f"MJSTASHC{len(codes) - 1}END"
+        stash.code.append(m.group(0))
+        return stash.token("C", len(stash.code) - 1)
 
-    masked = _MJ_FENCE.sub(mask_code, text)
-    masked = _MJ_ICODE.sub(mask_code, masked)
-
-    maths: list[str] = []
-
-    def take_disp(m: "re.Match[str]") -> str:
-        inner = _clean_math_links(m.group(1))
+    def take(m: "re.Match[str]", opening: str, closing: str) -> str:
+        inner = _clean_math_links(stash.resolve(m.group(1), True))
         if not _looks_math(inner):
             return m.group(0)
-        maths.append("\\[" + _finalize_math(inner) + "\\]")
-        return f"MJSTASHM{len(maths) - 1}END"
+        stash.math.append((stash.resolve(m.group(0), True),
+                           opening + _finalize_math(inner) + closing))
+        return stash.token("M", len(stash.math) - 1)
 
-    def take_inl(m: "re.Match[str]") -> str:
-        inner = _clean_math_links(m.group(1))
-        if not _looks_math(inner):
-            return m.group(0)
-        maths.append("\\(" + _finalize_math(inner) + "\\)")
-        return f"MJSTASHM{len(maths) - 1}END"
-
-    masked = _MJ_DISPLAY.sub(take_disp, masked)
-    masked = _MJ_INLINE.sub(take_inl, masked)
-    masked = _MJ_CODE_TOK.sub(lambda m: codes[int(m.group(1))], masked)
-    return masked, maths
-
-
-def _restore_math(html_body: str, maths: list[str]) -> str:
-    if not maths:
-        return html_body
-
-    def put(m: "re.Match[str]") -> str:
-        latex = maths[int(m.group(1))]
-        # keep HTML valid; MathJax decodes the entities back when typesetting
-        return (latex.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-
-    return _MJ_MATH_TOK.sub(put, html_body)
+    # A fenced block ends the paragraph before it, so a code span is looked
+    # for on either side of it and never across it.
+    pieces, last = [], 0
+    for fence in _MJ_FENCE.finditer(text):
+        pieces += [_MJ_ICODE.sub(mask_code, text[last:fence.start()]), mask_code(fence)]
+        last = fence.end()
+    masked = "".join(pieces) + _MJ_ICODE.sub(mask_code, text[last:])
+    masked = _MJ_ESCAPED_DOLLAR.sub(lambda m: m.group(1) + stash.token("D"), masked)
+    masked = _MJ_DISPLAY.sub(lambda m: take(m, "\\[", "\\]"), masked)
+    masked = _MJ_INLINE.sub(lambda m: take(m, "\\(", "\\)"), masked)
+    return stash.unmask_code(masked), stash
 
 
 def _build_highlight_css() -> str:
@@ -391,29 +681,52 @@ HIGHLIGHT_CSS = _build_highlight_css()
 # file://). Loaded only when a document actually contains math.
 _MJ_VENDOR = Path(__file__).resolve().parent / "vendor" / "tex-svg.js"
 MATHJAX_URI = _MJ_VENDOR.as_uri() if _MJ_VENDOR.exists() else None
+# \mmlToken, \href, \class, \cssId, \style and \bbox put attributes of the
+# author's choosing (links, styles, ids) on the typeset formula. They are
+# redefined to show their content only.
+#
+# Only this one file of MathJax is bundled, so there is no extension to fetch
+# for \require{..} or for a command of an extension (\boldsymbol, \color,
+# \cancel, \ce ...). With the two loader packages left on, the failed load
+# stopped typesetting for the whole page; without them such a command is shown
+# as it was written and every other formula is still typeset.
 _MJ_CONFIG = (
-    r"""<script>window.MathJax={tex:{inlineMath:[['\\(','\\)']],"""
-    r"""displayMath:[['$$','$$'],['\\[','\\]']]},"""
-    r"""options:{skipHtmlTags:['script','noscript','style','textarea','pre','code']},"""
-    r"""svg:{fontCache:'local'}};</script>"""
+    r"""window.MathJax={tex:{inlineMath:[['\\(','\\)']],"""
+    r"""displayMath:[['$$','$$'],['\\[','\\]']],"""
+    r"""packages:{'[-]':['require','autoload']},"""
+    r"""macros:{mmlToken:['\\mdvToken',1],mdvToken:['{#2}',2,''],href:['{#2}',2],"""
+    r"""class:['{#2}',2],cssId:['{#2}',2],style:['{#2}',2],bbox:['{#2}',2,'']}},"""
+    r"""options:{skipHtmlTags:['script','noscript','style','textarea','pre','code',"""
+    r"""'kbd','samp','tt']},"""
+    r"""svg:{fontCache:'local'}};"""
 )
 
+# Only the viewer's own scripts carry the page's nonce, so nothing a document
+# brings along (and nothing MathJax is asked to load) can run. Images may come
+# from disk, from the document itself (data:) or from the web.
+_CSP = ("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
+        "img-src file: data: http: https:; form-action 'none'")
 
-def _math_block(math_present: bool) -> str:
+
+def _math_block(math_present: bool, nonce: str) -> str:
     if not (math_present and MATHJAX_URI):
         return ""
-    return _MJ_CONFIG + f'\n<script src="{html.escape(MATHJAX_URI, quote=True)}"></script>'
+    return (f'<script nonce="{nonce}">{_MJ_CONFIG}</script>\n'
+            f'<script nonce="{nonce}" src="{html.escape(MATHJAX_URI, quote=True)}"></script>')
 
 
 def render_html(md_text: str, title: str, base_href: str, edit_href: str) -> str:
     toc_html = ""
     has_toc = False
+    nonce = secrets.token_urlsafe(16)
     if markdown is not None:
+        protected, stash = _protect_math(md_text)
         md = markdown.Markdown(
             extensions=["fenced_code", "tables", "toc", "sane_lists",
                         "attr_list", "footnotes"],
             extension_configs={"codehilite": {},
-                               "toc": {"slugify": _make_slugify()}},
+                               "toc": {"slugify": _make_slugify(
+                                   lambda value: stash.resolve(value, True))}},
             output_format="html5",
         )
         try:
@@ -421,18 +734,19 @@ def render_html(md_text: str, title: str, base_href: str, edit_href: str) -> str
             md.registerExtensions(["codehilite"], {})
         except ImportError:
             pass
-        protected, math_list = _protect_math(md_text)
         body = md.convert(protected)
         body = _apply_task_lists(body)
-        body = _restore_math(body, math_list)
-        toc_html = _restore_math(getattr(md, "toc", "") or "", math_list)
+        body = _sanitize_html(body, stash)
+        toc_html = _sanitize_html(getattr(md, "toc", "") or "", stash)
         has_toc = bool(getattr(md, "toc_tokens", []))
-        math_block = _math_block(bool(math_list))
+        math_block = _math_block(bool(stash.math), nonce)
     else:
         body = "<pre>" + html.escape(md_text) + "</pre>"
         math_block = ""
 
     return PAGE_TEMPLATE.format(
+        csp=_CSP.format(nonce=nonce),
+        nonce=nonce,
         base_href=html.escape(base_href, quote=True),
         title=html.escape(title),
         css=CSS,
@@ -488,7 +802,35 @@ def _decode_markdown(data: bytes) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+_KEEP_DAYS = 3  # a rendered page not opened again for this long is removed
+_OWN_PAGE_RE = re.compile(r"(?:[0-9a-f]{12}|_message)\.html")
+
+
+def _remove_old_pages() -> None:
+    """Delete the rendered pages this viewer left in the temp folder long ago.
+
+    Every opened document is written to ``<temp>/md-viewer`` as a complete
+    copy and nothing else ever removes it. Only files with the names this
+    script gives its pages are touched, and only when they were last written
+    more than ``_KEEP_DAYS`` days ago; opening a document writes its page anew.
+    """
+    limit = time.time() - _KEEP_DAYS * 86400
+    try:
+        entries = list(os.scandir(Path(tempfile.gettempdir()) / "md-viewer"))
+    except OSError:  # nothing has been rendered yet
+        return
+    for entry in entries:
+        try:
+            if (_OWN_PAGE_RE.fullmatch(entry.name)
+                    and entry.is_file(follow_symlinks=False)
+                    and entry.stat(follow_symlinks=False).st_mtime < limit):
+                os.unlink(entry.path)
+        except OSError:  # in use or already gone: the next start tries again
+            pass
+
+
 def main(argv: list[str]) -> int:
+    _remove_old_pages()
     if not argv:
         _open_message("열 .md 파일이 지정되지 않았습니다.", "md_view.py <file.md>")
         return 2

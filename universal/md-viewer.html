@@ -2,6 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-/pwx/9d75BePlmWIHo4Lww7ArA8YbsjTLkqpwn/tCq4=' https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeowD reader</title>
 <style>
@@ -35,7 +36,7 @@ body{margin:0;background:var(--bg);color:var(--fg);font-size:16px;line-height:1.
 .btn:hover{background:var(--btn-h)}
 .btn.primary{border-color:var(--accent);color:#fff;background:var(--accent)}
 .btn.primary:hover{filter:brightness(1.05)}
-#file{display:none}
+#mdv-file{display:none}
 .layout{display:flex;gap:24px;max-width:1140px;margin:0 auto;padding:0 24px;align-items:flex-start}
 .toc{position:sticky;top:53px;flex:0 0 240px;max-height:calc(100vh - 70px);overflow:auto;
   padding:24px 0 40px;font-size:13.5px}
@@ -69,35 +70,46 @@ body.dragging .drop{border-color:var(--accent);color:var(--fg)}
 .md table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}
 .md th,.md td{border:1px solid var(--border);padding:6px 13px}.md tr:nth-child(2n){background:var(--stripe)}
 .md img{max-width:100%}
-@media print{.toolbar,.toc{display:none}.layout{display:block;padding:0;max-width:none}.md{max-width:none;padding:0}}
+.mathnote{max-width:1140px;margin:0 auto;padding:10px 24px 0;color:var(--muted);font-size:13px}
+.md .noimg{display:inline-block;padding:.1em .6em;border:1px dashed var(--border);border-radius:6px;color:var(--muted);font-size:.9em}
+@media print{.toolbar,.toc,.mathnote{display:none}.layout{display:block;padding:0;max-width:none}.md{max-width:none;padding:0}}
 </style>
 </head>
 <body class="no-toc">
 <div class="toolbar">
   <span class="brand"><span class="cat">&#128049;</span> MeowD reader</span>
-  <span class="fname" id="fname"></span>
+  <span class="fname" id="mdv-fname"></span>
   <span class="sp"></span>
-  <label class="btn primary" for="file">파일 열기</label>
-  <input type="file" id="file" accept=".md,.markdown,.mdown,.mkd,text/markdown,text/plain">
-  <button class="btn" type="button" onclick="toggleToc()">목차</button>
-  <button class="btn" type="button" onclick="toggleTheme()">&#9681; 테마</button>
+  <label class="btn primary" for="mdv-file">파일 열기</label>
+  <input type="file" id="mdv-file" accept=".md,.markdown,.mdown,.mkd,text/markdown,text/plain">
+  <button class="btn" type="button" id="mdv-toc-btn">목차</button>
+  <button class="btn" type="button" id="mdv-theme-btn">&#9681; 테마</button>
 </div>
+<div class="mathnote" id="mdv-mathnote" role="status" hidden></div>
 <div class="layout">
-  <nav class="toc" id="toc"></nav>
-  <main class="md" id="body">
-    <div class="drop" id="drop">
+  <nav class="toc" id="mdv-toc"></nav>
+  <main class="md" id="mdv-body">
+    <div class="drop" id="mdv-drop">
       <div class="cat">&#128049;</div>
       <h1>MeowD reader</h1>
       <p><b>.md 파일을 여기에 끌어다 놓거나</b></p>
       <p>위 <b>파일 열기</b> 버튼으로 선택하세요.</p>
-      <p style="font-size:13px;margin-top:1.4em">설치 불필요 · 오프라인 · 어떤 기기든 (폰·맥·PC)</p>
+      <p style="font-size:13px;margin-top:1.4em">설치 불필요 · 오프라인(수식 표시만 인터넷 필요) · 어떤 기기든 (폰·맥·PC)</p>
     </div>
   </main>
 </div>
 <script src="marked.min.js"></script>
-<script>window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['$$','$$'],['\\[','\\]']]},options:{skipHtmlTags:['script','noscript','style','textarea','pre','code']},svg:{fontCache:'global'}};</script>
-<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js" async></script>
 <script>
+// The only inline script of this page. The Content-Security-Policy at the top
+// names it by its hash, so that hash has to be renewed whenever this script
+// changes (tests/test_universal_page.py says which value it expects).
+window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['$$','$$'],['\\[','\\]']],
+  // commands that would set a link, a style, a class or an id of the author's
+  // choosing only show their content
+  macros:{mmlToken:['\\mdvToken',1],mdvToken:['{#2}',2,''],href:['{#2}',2],class:['{#2}',2],
+    cssId:['{#2}',2],style:['{#2}',2],bbox:['{#2}',2,'']}},
+  options:{skipHtmlTags:['script','noscript','style','textarea','pre','code','kbd','samp','tt']},svg:{fontCache:'global'},
+  startup:{typeset:false}}; // the page says when (see needMath)
 const root=document.documentElement;
 try{const t=localStorage.getItem('meowd-theme');if(t)root.setAttribute('data-theme',t);}catch(e){}
 function toggleTheme(){const c=root.getAttribute('data-theme');
@@ -105,41 +117,291 @@ function toggleTheme(){const c=root.getAttribute('data-theme');
   const n=c==='dark'?'light':(c==='light'?'dark':(d?'light':'dark'));
   root.setAttribute('data-theme',n);try{localStorage.setItem('meowd-theme',n);}catch(e){}}
 function toggleToc(){document.body.classList.toggle('toc-hidden');}
-function slug(s,i){return 'h'+i;}
+document.getElementById('mdv-toc-btn').addEventListener('click',toggleToc);
+document.getElementById('mdv-theme-btn').addEventListener('click',toggleTheme);
+// Anchor for a heading, built the way GitHub builds it: lower case, without
+// anything that is not a letter, mark, digit, underscore, hyphen or space,
+// and with each space turned into a hyphen. "## 둘째 제목" is "#둘째-제목".
+function slug(text){return text.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu,'').replace(/ /g,'-');}
+let headingIds=Object.create(null); // ids given to the headings of the document being shown
+// A repeated heading gets -1, -2 ... appended, again like GitHub.
+function headingId(text){
+  let base=slug(text)||'section';
+  if(base.indexOf('mdv-')===0)base='section-'+base; // the viewer's own ids
+  let id=base;
+  while(id in headingIds){headingIds[base]++;id=base+'-'+headingIds[base];}
+  headingIds[id]=0;return id;
+}
 function buildToc(){
-  const body=document.getElementById('body'),toc=document.getElementById('toc');
-  const hs=body.querySelectorAll('h1,h2,h3');toc.innerHTML='';
+  const body=document.getElementById('mdv-body'),toc=document.getElementById('mdv-toc');
+  const hs=body.querySelectorAll('h1,h2,h3');toc.textContent='';
   if(hs.length<2){document.body.classList.add('no-toc');return;}
   document.body.classList.remove('no-toc');
-  let html='<div class="t">목차</div>';
-  hs.forEach((h,i)=>{h.id=slug(h.textContent,i);
-    const lv=h.tagName==='H3'?' lv3':'';
-    html+='<a class="'+lv.trim()+'" href="#'+h.id+'">'+h.textContent.replace(/</g,'&lt;')+'</a>';});
-  toc.innerHTML=html;
+  const t=document.createElement('div');t.className='t';t.textContent='목차';toc.appendChild(t);
+  hs.forEach(h=>{
+    const a=document.createElement('a');if(h.tagName==='H3')a.className='lv3';
+    a.setAttribute('href','#'+h.id);a.textContent=h.textContent;toc.appendChild(a);});
 }
-function cleanMathLinks(s){return s.replace(/\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/<[^>]+>/g,'');}
+
+// --- what a document may bring along ---
+// A document must not be able to run code in the viewer, and Markdown lets its
+// author write any HTML. So the HTML that marked produces is parsed into an
+// inert <template> and the page gets a copy built from an allowlist: only the
+// tags and attributes named here are created (createElement, setAttribute,
+// createTextNode), and no piece of the input is inserted as markup.
+function words(s){const o=Object.create(null);s.split(' ').forEach(w=>{o[w]=1;});return o;}
+const SAFE_TAGS=words('a abbr b bdi bdo blockquote br caption center cite code col colgroup dd del '+
+  'details dfn div dl dt em figcaption figure font h1 h2 h3 h4 h5 h6 hr i img input ins kbd li mark ol '+
+  'p pre q rp rt ruby s samp small span strike strong sub summary sup table tbody td tfoot th thead '+
+  'time tr tt u ul var wbr');
+// dropped together with everything inside them (not text meant for reading)
+const DROP_TAGS=words('script style template title textarea xmp iframe noembed noframes noscript plaintext svg math');
+// addresses a link may not have: they run script in the page, or (mdedit:)
+// belong to the edit button of the installed viewer
+const BLOCKED_LINK_SCHEMES=words('javascript vbscript data mdedit');
+const IMAGE_SCHEMES=words('http https file');
+const TEXT_ATTRS=words('class title lang alt abbr datetime');
+const NUMBER_ATTRS=words('width height colspan rowspan span start value size border cellpadding cellspacing');
+const ALIGN_VALUES=words('left right center justify top middle bottom baseline');
+// text in these is shown as it was typed; math is not typeset there
+const VERBATIM_TAGS=words('pre code kbd samp tt');
+const HEADINGS=words('h1 h2 h3 h4 h5 h6');
+const XHTML='http://www.w3.org/1999/xhtml';
+// Browsers skip control characters and spaces in front of a URL and tabs and
+// line breaks anywhere in it, so " java\tscript:" is javascript:.
+function bareUrl(url){return url.replace(/[\t\n\r]/g,'').replace(/^[\u0000-\u0020]+/,'');}
+function urlScheme(url){const m=/^[a-zA-Z][a-zA-Z0-9+.\-]*(?=:)/.exec(bareUrl(url));return m?m[0].toLowerCase():'';}
+function safeImage(url){const scheme=urlScheme(url);
+  if(scheme==='data')return /^data:image\/[a-z0-9.+\-]+[;,]/i.test(bareUrl(url));
+  // one letter is a Windows drive ("C:/figures/a.png"), not a scheme
+  return scheme===''||scheme.length===1||scheme in IMAGE_SCHEMES;}
+// What an inline style may say: how wide or high an element is (the way
+// pictures are sized in Markdown), its colours, and the alignment that Markdown
+// tables use, each with a value of the plain shape given here. A declaration of
+// any other kind or shape (position, url(..), var(..), !important ...) is left
+// out.
+const STYLE_DECLARATIONS=[['text-align','left|right|center|justify'],
+  ['width|height|max-width','auto|0|[0-9]{1,5}(?:\\.[0-9]{1,3})?(?:px|%|em|rem|pt|cm|mm|in|vw|vh)'],
+  ['color|background-color','[a-z]{3,24}|#[0-9a-f]{3,8}']].map(([names,values])=>
+  new RegExp('^[ \\t\\n\\r\\f]*('+names+')[ \\t\\n\\r\\f]*:[ \\t\\n\\r\\f]*('+values+')[ \\t\\n\\r\\f]*$','i'));
+// The declarations of an inline style that may stay, or null.
+function cleanStyle(value){const kept=[];
+  for(const declaration of value.split(';'))for(const allowed of STYLE_DECLARATIONS){const m=allowed.exec(declaration);
+    if(m)kept.push(m[1].toLowerCase()+': '+m[2].toLowerCase()+';');}
+  return kept.length?kept.join(' '):null;}
+// Value to keep for one attribute of an allowed tag, or null to drop it.
+function cleanAttribute(tag,name,value){const low=value.toLowerCase();
+  if(name in TEXT_ATTRS)return value;
+  if(name==='id'||(name==='name'&&tag==='a'))return value&&low.indexOf('mdv-')!==0?value:null; // mdv-: the viewer's own ids
+  if(name==='href'&&tag==='a')return urlScheme(value) in BLOCKED_LINK_SCHEMES?null:value;
+  if(name==='src'&&tag==='img')return safeImage(value)?value:null;
+  if(name in NUMBER_ATTRS)return /^[+-]?[0-9]{1,5}%?$/.test(value)?value:null;
+  if(name==='align'||name==='valign')return low in ALIGN_VALUES?low:null;
+  if(name==='style')return cleanStyle(value);
+  if(name==='dir')return low==='ltr'||low==='rtl'||low==='auto'?low:null;
+  if(name==='color'&&tag==='font')return /^#?[0-9a-zA-Z]{1,24}$/.test(value)?value:null;
+  if(name==='type'&&tag==='ol')return /^[1aAiI]$/.test(value)?value:null;
+  if(name==='scope'&&tag==='th')return /^(row|col|rowgroup|colgroup)$/.test(low)?low:null;
+  if((name==='open'&&tag==='details')||(name==='reversed'&&tag==='ol'))return '';
+  return null;}
+// A <form> can give its fields names such as "childNodes", which then hide
+// the form's own properties. The parsed tree is therefore read through the
+// getters of the prototypes, which a document cannot replace.
+function reader(proto,name){const d=Object.getOwnPropertyDescriptor(proto,name);
+  return d&&d.get?node=>d.get.call(node):node=>node[name];}
+const childrenOf=reader(Node.prototype,'childNodes'),typeOf=reader(Node.prototype,'nodeType'),
+  tagOf=reader(Element.prototype,'localName'),spaceOf=reader(Element.prototype,'namespaceURI'),
+  attributesOf=reader(Element.prototype,'attributes'),dataOf=reader(CharacterData.prototype,'data'),
+  textOf=reader(Node.prototype,'textContent');
+// Text of the document. `math` (see mathStash) puts back the math that was
+// lifted out before Markdown ran: in code it turns back into what was typed,
+// elsewhere it becomes the form MathJax typesets. An escaped dollar gets an
+// element of its own, because MathJax looks for delimiters within one run of
+// text and two escaped dollars in a row must not be a "$$".
+function copyText(text,to,math,verbatim){
+  if(!math||verbatim){to.appendChild(document.createTextNode(math?math.resolve(text,true):text));return;}
+  text.split(math.token('D')).forEach((piece,i)=>{
+    if(i){const dollar=document.createElement('span');dollar.textContent='$';to.appendChild(dollar);}
+    if(piece)to.appendChild(document.createTextNode(math.resolve(piece,false)));});
+}
+function copyAllowed(from,to,math,verbatim){
+  const list=childrenOf(from);
+  for(let i=0;i<list.length;i++){const node=list[i],type=typeOf(node);
+    if(type===3){copyText(dataOf(node),to,math,verbatim);continue;}
+    if(type!==1)continue; // comments and the like
+    const tag=tagOf(node);
+    if(spaceOf(node)!==XHTML||tag in DROP_TAGS)continue;
+    if(!(tag in SAFE_TAGS)){copyAllowed(node,to,math,verbatim);continue;} // unknown tag: its text stays
+    const el=document.createElement(tag),attrs=attributesOf(node),seen=Object.create(null);
+    for(let j=0;j<attrs.length;j++) // an attribute holds what was typed
+      seen[attrs[j].name]=math?math.resolve(attrs[j].value,true):attrs[j].value;
+    if(tag==='input'){ // only the checkbox of a task list item
+      if((seen.type||'').toLowerCase()!=='checkbox')continue;
+      el.setAttribute('type','checkbox');el.setAttribute('disabled','');
+      if('checked' in seen)el.setAttribute('checked','');
+      to.appendChild(el);continue;}
+    if(tag==='img'&&'src' in seen&&bareUrl(seen.src)&&urlScheme(seen.src)===''){
+      // A picture next to the document. A page is not told which folder a
+      // chosen file came from, so the address would be looked up next to the
+      // viewer instead: it is named and not asked for.
+      const note=document.createElement('span');note.className='noimg';
+      note.setAttribute('title','문서 옆에 있는 그림 파일은 브라우저에서 여는 뷰어가 읽을 수 없습니다');
+      note.textContent='그림: '+(seen.alt?seen.alt+' ('+seen.src+')':seen.src);
+      to.appendChild(note);continue;}
+    for(const name in seen){const kept=cleanAttribute(tag,name,seen[name]);
+      if(kept!==null)el.setAttribute(name,kept);}
+    if(tag in HEADINGS&&!el.hasAttribute('id')) // named after what was typed, math included
+      el.setAttribute('id',headingId(math?math.resolve(textOf(node),true):textOf(node)));
+    to.appendChild(el);copyAllowed(node,el,math,verbatim||tag in VERBATIM_TAGS);
+    if(tag==='li'){ // marked gives a task item its checkbox but no class to style it by
+      let first=el.firstChild;
+      if(first&&first.localName==='p')first=first.firstChild; // items with blank lines between them
+      if(first&&first.localName==='input')el.classList.add('task-list-item');}
+  }
+}
+function sanitize(html,math){
+  const t=document.createElement('template'),out=document.createDocumentFragment();
+  t.innerHTML=html;
+  t.content.normalize(); // should a parser hand long text over in pieces: a stand-in must stay whole
+  headingIds=Object.create(null);
+  copyAllowed(t.content,out,math,false);return out;
+}
+
+// --- math: $..$ and $$..$$ are lifted out before Markdown can mangle them ---
+// Corpus markdown sometimes has links or tags inside math (they crash TeX), so
+// those are stripped, and a span only counts as math when it looks like math.
+function cleanMathLinks(s){return s.replace(/\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/<\/?[a-zA-Z][^>]*>/g,'');} // a tag, not "a < b > c"
 function looksMath(s){return s.indexOf('\\')>=0||s.indexOf('^')>=0||s.indexOf('_')>=0;}
-function finalizeMath(s){return s.replace(/(^|[^\\])#/g,'$1\\#').replace(/(^|[^\\])%/g,'$1\\%').trim();}
-function protectMath(t){var codes=[],maths=[];
-  t=t.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`/g,function(m){codes.push(m);return 'MJSTASHC'+(codes.length-1)+'END';});
-  t=t.replace(/\$\$([\s\S]+?)\$\$/g,function(whole,m){var c=cleanMathLinks(m);if(!looksMath(c))return whole;maths.push('\\['+finalizeMath(c)+'\\]');return 'MJSTASHM'+(maths.length-1)+'END';});
-  t=t.replace(/\$([^\$\n]+?)\$/g,function(whole,m){var c=cleanMathLinks(m);if(!looksMath(c))return whole;maths.push('\\('+finalizeMath(c)+'\\)');return 'MJSTASHM'+(maths.length-1)+'END';});
-  t=t.replace(/MJSTASHC(\d+)END/g,function(_,i){return codes[+i];});
-  return {t:t,maths:maths};}
-function restoreMath(h,maths){if(!maths.length)return h;
-  return h.replace(/MJSTASHM(\d+)END/g,function(_,i){return maths[+i].replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');});}
+function finalizeMath(s){return s.replace(/\\?[#%]/g,m=>m.length===2?m:'\\'+m).trim();}
+// The math lifted out of one document and the tokens standing in for it. A
+// token is a run of letters, so that Markdown leaves it in one piece, behind a
+// random prefix that does not occur in the document, so that no text of the
+// document can be taken for one.
+function mathStash(text){
+  let prefix;
+  do{prefix='';for(let i=0;i<16;i++)prefix+=String.fromCharCode(65+Math.floor(Math.random()*26));}
+  while(text.indexOf(prefix)>=0);
+  const anyToken=new RegExp(prefix+'([CDM])([a-j]*)Z','g'),codeToken=new RegExp(prefix+'(C)([a-j]*)Z','g');
+  const stash={code:[],math:[], // code as written; math as [written, for MathJax]
+    // stand-in for code ("C"), an escaped dollar ("D") or math ("M")
+    token:(kind,index)=>prefix+kind+String(index||0).replace(/[0-9]/g,d=>'abcdefghij'[d])+'Z',
+    // Put back what the tokens in `text` stand for: the characters of the
+    // source (for code and attribute values), or math in the \(..\) form that
+    // MathJax typesets and an escaped dollar as a plain "$".
+    resolve:(text,asWritten,codeOnly)=>text.replace(codeOnly?codeToken:anyToken,(whole,kind,digits)=>{
+      const index=+digits.replace(/[a-j]/g,c=>c.charCodeAt(0)-97);
+      if(kind==='D')return asWritten?'\\$':'$';
+      return kind==='C'?stash.code[index]:stash.math[index][asWritten?0:1];})};
+  return stash;
+}
+// Where the run of backticks starts that closes a code span opened with
+// `length` backticks, or -1: a span does not reach past its paragraph.
+function closingBackticks(text,from,length){
+  const runs=/`+|\n[ \t]*\n/g;runs.lastIndex=from;
+  for(let m;(m=runs.exec(text));){if(m[0][0]!=='`')return -1;if(m[0].length===length)return m.index;}
+  return -1;
+}
+function protectMath(text){
+  const stash=mathStash(text);
+  const mask=code=>{stash.code.push(code);return stash.token('C',stash.code.length-1);};
+  // Code is masked first, so that a "$" inside it is left alone. A fenced
+  // block is read the way marked reads it: at most three spaces in, three or
+  // more backticks (and none in the rest of that line) or tildes, up to a
+  // fence at least as long or else to the end of the text.
+  const fence=/^ {0,3}(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n|$)(?:|[\s\S]*?(?:\n|(?![\s\S])))(?: {0,3}\1[~`]* *$|(?![\s\S]))/gm;
+  // Between fenced blocks (each ends the paragraph before it): a code span
+  // with any number of backticks, and "\$", a dollar sign and not a delimiter.
+  const spans=part=>{
+    const special=/\\[\s\S]|`+/g;let out='',last=0;
+    for(let m;(m=special.exec(part));){
+      let end=special.lastIndex,put;
+      if(m[0][0]==='\\'){if(m[0][1]!=='$')continue;put=stash.token('D');}
+      else{const close=closingBackticks(part,end,m[0].length);if(close<0)continue;
+        end=close+m[0].length;put=mask(part.slice(m.index,end));}
+      out+=part.slice(last,m.index)+put;last=special.lastIndex=end;
+    }
+    return out+part.slice(last);};
+  let masked='',last=0;
+  for(let m;(m=fence.exec(text));){masked+=spans(text.slice(last,m.index))+mask(m[0]);last=fence.lastIndex;}
+  masked+=spans(text.slice(last));
+  const take=(whole,inner,open,close)=>{
+    const tex=cleanMathLinks(stash.resolve(inner,true));
+    if(!looksMath(tex))return whole;
+    stash.math.push([stash.resolve(whole,true),open+finalizeMath(tex)+close]);
+    return stash.token('M',stash.math.length-1);};
+  masked=masked.replace(/\$\$([\s\S]+?)\$\$/g,(whole,inner)=>take(whole,inner,'\\[','\\]'));
+  // Inline math has no space just inside the dollars, or one inside both (the
+  // "$ \sigma^2 $" that document converters write), and no digit right after
+  // the closing one: "$x_1$" is math, "$3 for a_b and $4" is not. A space
+  // inside one dollar only is the mark of such an amount.
+  masked=masked.replace(/\$((?!\s)[^$\n]*?[^\s$]|(?=\s)[^$\n]*?[^\S\n])\$(?!\d)/g,(whole,inner)=>take(whole,inner,'\\(','\\)'));
+  // Code goes back before Markdown runs. A token that still ends up in code
+  // (an indented block, raw <pre>) or in an attribute is put right by sanitize().
+  return {text:stash.resolve(masked,true,true),stash:stash};
+}
+// --- formulas are drawn by MathJax, which comes from the network ---
+// It is asked for the first time a document has a formula, not before: this
+// one file of this one release, whose content the integrity value pins (it
+// is that of vendor/tex-svg.js, the copy the installed viewer uses). Until
+// it is there, and when it cannot be had, formulas stay readable as TeX.
+const MATHJAX_URL='https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js';
+const MATHJAX_INTEGRITY='sha384-KKWa9jJ1MZvssLeOoXG6FiOAZfAgmzsIIfw8BXwI9+kYm0lPCbC6yTQPBC00F1/L';
+const MATH_LOADING='수식 표시기를 불러오는 중입니다. 그동안 수식은 TeX 원문으로 보입니다.';
+const MATH_FAILED='수식 표시기를 불러오지 못해 수식을 TeX 원문으로 보여 줍니다 (인터넷 연결이 필요합니다).';
+const MATH_PARTLY='수식 명령 일부는 추가 파일을 불러오지 못해 입력한 그대로 보일 수 있습니다. 인터넷에 연결한 뒤 페이지를 새로 고치면 다시 불러옵니다.';
+// MathJax fetches the file for a command such as \boldsymbol or \cancel when
+// it first meets one. When that file does not come, typesetting stops for the
+// whole document; asked again, MathJax goes on without that file (and does
+// not ask for it again while the page stays open). So it is asked again, once
+// for each such file a document can be waiting for.
+const MATH_TRIES=40;
+let mathjax='',mathPartly=false; // '' (not asked for), 'loading', 'ready' or 'failed'; did a file for a command not come
+let wantsMath=false,opened=0; // has the document on show a formula; which document that is
+function mathNote(text){const note=document.getElementById('mdv-mathnote');note.textContent=text;note.hidden=!text;}
+function typesetMath(tries){
+  if(!wantsMath)return;
+  const doc=opened;
+  // forget the document shown before: its equation labels and numbers
+  // would clash with the same ones when a file is opened again
+  MathJax.typesetClear();MathJax.texReset();
+  MathJax.typesetPromise([document.getElementById('mdv-body'),document.getElementById('mdv-toc')]).then(
+    ()=>{if(doc===opened)mathNote(mathPartly?MATH_PARTLY:'');},
+    ()=>{mathPartly=true;
+      if(doc!==opened)return;
+      if(tries<MATH_TRIES)typesetMath(tries+1);else mathNote(MATH_FAILED);});
+}
+function needMath(){
+  if(mathjax==='ready'){typesetMath(1);return;}
+  mathNote(MATH_LOADING);
+  if(mathjax==='loading')return;
+  mathjax='loading';
+  const script=document.createElement('script');
+  const failed=()=>{mathjax='failed';script.remove();if(wantsMath)mathNote(MATH_FAILED);}; // asked for again with the next document
+  script.onerror=failed;
+  script.onload=()=>{
+    const started=window.MathJax&&MathJax.startup&&MathJax.startup.promise;
+    if(started)started.then(()=>{mathjax='ready';mathNote('');typesetMath(1);},failed);else failed();};
+  script.integrity=MATHJAX_INTEGRITY;script.crossOrigin='anonymous';script.async=true;script.src=MATHJAX_URL;
+  document.head.appendChild(script);
+}
 function render(text,name){
-  var b=document.getElementById('body');
-  if(window.marked){marked.setOptions({gfm:true,breaks:false});
-    var pm=protectMath(text); var out=restoreMath(marked.parse(pm.t),pm.maths);
-    b.innerHTML='<div class="drop" id="drop" style="display:none"></div>'+out;
-    if(pm.maths.length&&window.MathJax&&MathJax.typesetPromise){MathJax.typesetPromise([b]).catch(function(){});}
-  }else{b.textContent=text;}
-  document.getElementById('fname').textContent=name||'';
+  var b=document.getElementById('mdv-body'),shown=null,hasMath=false;
+  text=text.replace(/\r\n?/g,'\n');
+  if(window.marked&&typeof marked.parse==='function'){
+    try{marked.setOptions({gfm:true,breaks:false});
+      const pm=protectMath(text);shown=sanitize(marked.parse(pm.text),pm.stash);hasMath=pm.stash.math.length>0;
+    }catch(e){shown=null;} // whatever went wrong, the text itself is still shown
+  }
+  b.textContent='';
+  if(shown)b.appendChild(shown);else b.textContent=text;
+  document.getElementById('mdv-fname').textContent=name||'';
   document.body.classList.add('loaded');buildToc();window.scrollTo(0,0);
+  // after the contents list was built: its entries are headings, formulas included
+  wantsMath=!!shown&&hasMath;opened++;mathNote('');
+  if(wantsMath)needMath();
 }
 function readFile(f){if(!f)return;const r=new FileReader();r.onload=e=>render(e.target.result,f.name);r.readAsText(f,'utf-8');}
-document.getElementById('file').addEventListener('change',e=>readFile(e.target.files[0]));
+document.getElementById('mdv-file').addEventListener('change',e=>readFile(e.target.files[0]));
 window.addEventListener('dragover',e=>{e.preventDefault();document.body.classList.add('dragging');});
 window.addEventListener('dragleave',e=>{if(e.relatedTarget===null)document.body.classList.remove('dragging');});
 window.addEventListener('drop',e=>{e.preventDefault();document.body.classList.remove('dragging');
