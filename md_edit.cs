@@ -35,6 +35,9 @@ internal static class MdEdit
         }
 
         string exeDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        // Windows looks for a bare program name in the current folder before PATH;
+        // do not run a notepad.exe from wherever the browser started us.
+        Environment.CurrentDirectory = exeDir;
         string editor = null, problem = null;
         try
         {

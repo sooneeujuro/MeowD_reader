@@ -20,9 +20,9 @@ class Launcher(unittest.TestCase):
         (self.dir / "bin").mkdir()
         self.log = self.dir / "log"
 
-    def launch(self, *args, opens: bool):
+    def launch(self, *args, opens: bool, cwd=None):
         result = subprocess.run(
-            [MONO, str(self.exe), *args], cwd=self.dir,
+            [MONO, str(self.exe), *args], cwd=cwd or self.dir,
             env={**os.environ, "LC_ALL": "C.UTF-8",
                  "PATH": f"{self.dir / 'bin'}:{os.environ['PATH']}"},
             capture_output=True, text=True, encoding="utf-8")
@@ -48,6 +48,19 @@ class Launcher(unittest.TestCase):
         _, log = self.launch("C:\\dir\\", 'a\\"b', "c.md", opens=True)
         self.assertEqual([line.split("|")[2:] for line in log],
                          [["C:\\dir\\", 'a\\"b', "c.md"]])
+
+    def test_ignores_programs_next_to_the_document(self):
+        documents = self.dir / "documents"
+        documents.mkdir()
+        for name in ("pythonw.exe", "pyw.exe"):
+            fake_program(documents / name, self.dir / "planted")
+        result, log = self.launch("a.md", opens=False, cwd=documents)
+        self.assertEqual((result.returncode, log), (1, []))
+        self.install("pyw.exe")
+        result, log = self.launch("a.md", opens=True, cwd=documents)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(log, [f"pyw.exe|{self.dir / 'md_view.py'}|a.md"])
+        self.assertFalse((self.dir / "planted").exists())
 
     def test_reports_missing_python(self):
         result, log = self.launch("a.md", opens=False)

@@ -32,10 +32,10 @@ class MdEdit(unittest.TestCase):
         self.log = self.dir / "log"
         fake_program(self.dir / "bin" / "notepad.exe", self.log)
 
-    def edit(self, *args, opens: bool, env=None):
+    def edit(self, *args, opens: bool, env=None, cwd=None):
         self.log.unlink(missing_ok=True)
         result = subprocess.run(
-            [MONO, str(self.dir / "md_edit.exe"), *args], cwd=self.dir,
+            [MONO, str(self.dir / "md_edit.exe"), *args], cwd=cwd or self.dir,
             env={**os.environ, "LC_ALL": "C.UTF-8",
                  "PATH": f"{self.dir / 'bin'}:{os.environ['PATH']}", **(env or {})},
             capture_output=True, text=True, encoding="utf-8")
@@ -76,6 +76,20 @@ class MdEdit(unittest.TestCase):
             with self.subTest(args=args):
                 result, log = self.edit(*args, opens=False)
                 self.assertEqual((result.returncode, log), (1, []))
+
+    def test_ignores_programs_in_the_starting_folder(self):
+        start = self.dir / "start"
+        start.mkdir()
+        (start / "C:\\a.md").touch()
+        for name in ("notepad.exe", "ed.exe"):
+            fake_program(start / name, self.dir / "planted")
+        fake_program(self.dir / "bin" / "ed.exe", self.log)
+        for editor in ("notepad.exe", "ed.exe"):
+            with self.subTest(editor=editor):
+                (self.dir / "editor.txt").write_text(editor, encoding="utf-8")
+                _, log = self.edit("mdedit:C%3A%5Ca.md", opens=True, cwd=start)
+                self.assertEqual(log, [editor + "|C:\\a.md"])
+        self.assertFalse((self.dir / "planted").exists())
 
     def edit_with(self, editor_txt, env=None):
         """Open a valid file with this editor.txt; return stderr and the log."""
