@@ -19,7 +19,7 @@ Add-Type -Namespace Win32 -Name Shell -MemberDefinition 'public static void SHCh
 function Add-Type {}
 function Start-Process {}
 function Invoke-RestMethod($Uri, [switch]$UseBasicParsing) {
-    if ($env:OFFLINE) { throw 'no network' }
+    if ($env:OFFLINE) { throw $env:OFFLINE }
     if ($Uri -like '*/commits/main') { return '{"sha":"c0ffee","commit":{"tree":{"sha":"7ree"}}}' | ConvertFrom-Json }
     if ($Uri -like '*/git/trees/7ree`?*') { return Get-Content "$PSScriptRoot/tree.json" -Raw | ConvertFrom-Json }
     throw "unexpected $Uri"
@@ -92,6 +92,7 @@ class Update(unittest.TestCase):
         for word in ("최신입니다", "완료", "BUILD RAN"):
             self.assertNotIn(word, out)
         self.assertEqual(self.snapshot(), before)
+        return out
 
     def test_up_to_date(self):
         code, out = self.update()
@@ -100,7 +101,13 @@ class Update(unittest.TestCase):
         self.assertNotIn("BUILD RAN", out)
 
     def test_offline_is_a_failure(self):
-        self.assert_refused(OFFLINE="1")
+        self.assertNotIn("요청 한도", self.assert_refused(OFFLINE="no network"))
+
+    def test_rate_limit_is_explained(self):
+        for message in ("The remote server returned an error: (403) Forbidden.",
+                        "Response status code does not indicate success: 429 (Too Many Requests)."):
+            with self.subTest(message=message):
+                self.assertIn("요청 한도", self.assert_refused(OFFLINE=message))
 
     def test_one_failed_download_changes_nothing(self):
         self.put("remote/md_view.py", "new engine")

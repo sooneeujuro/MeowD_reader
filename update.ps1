@@ -44,7 +44,10 @@ try {
             if ((Get-GitBlobHash $dst) -ne $expected[$f]) { throw "$f 의 내용이 저장소의 해시와 다릅니다." }
         }
     } catch {
-        throw "업데이트 실패 — 아무 파일도 바꾸지 않았습니다. $($_.Exception.Message)"
+        $reason = $_.Exception.Message
+        # GitHub 은 같은 IP 에서 온 익명 요청 수를 시간당으로 제한함
+        if ($reason -match '\b(403|429)\b') { $reason += ' (GitHub 요청 한도일 수 있으니 한 시간쯤 뒤에 다시 실행해 보세요.)' }
+        throw "업데이트 실패 — 아무 파일도 바꾸지 않았습니다. $reason"
     }
 
     foreach ($f in $files) {
