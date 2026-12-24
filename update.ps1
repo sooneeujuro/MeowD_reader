@@ -1,51 +1,83 @@
 ﻿<#
   MeowD reader 업데이트 — GitHub 공개 repo에서 최신 파일을 받아 적용합니다.
   - 엔진(md_view.py) 등 변경분만 받아 덮어씀 (바이트 비교, 변경 없으면 건드리지 않음).
-  - 런처(.cs)나 아이콘이 바뀐 경우에만 자동 재빌드 + 아이콘 캐시 새로고침.
+  - main 의 최신 커밋 하나를 정해 전부 그 커밋에서 받고, GitHub 이 알려준 git 해시와 대조함.
+    하나라도 못 받거나 해시가 다르면 아무 파일도 바꾸지 않고 오류로 끝남.
+  - 런처(.cs)나 아이콘이 exe 보다 새것일 때만 자동 재빌드 + 아이콘 캐시 새로고침.
   - 파일 연결(register)은 건드리지 않음 → 사용자가 지정한 기본 연결 유지.
 #>
 
 $ErrorActionPreference = 'Stop'
-$base  = 'https://raw.githubusercontent.com/sooneeujuro/MeowD_reader/main'
+$repo  = 'sooneeujuro/MeowD_reader'
 $here  = $PSScriptRoot
-$files = @('md_view.py','launcher.cs','md_edit.cs','build.ps1','register.ps1','unregister.ps1','editor.txt','icon.ico')
+$files = @('md_view.py','launcher.cs','md_edit.cs','build.ps1','register.ps1','unregister.ps1','update.ps1','editor.txt','icon.ico')
+# MathJax 번들(2MB)은 거의 안 바뀌므로 로컬에 없을 때만 받음 → 수식 렌더 활성화
+if (-not (Test-Path (Join-Path $here 'vendor/tex-svg.js'))) { $files += 'vendor/tex-svg.js' }
 
-$tmp = Join-Path $env:TEMP ('meowd_upd_' + [guid]::NewGuid().ToString('N').Substring(0,8))
+# git 이 파일 내용에 매기는 해시: SHA-1("blob <길이>\0" + 내용)
+function Get-GitBlobHash([string]$path) {
+    $body = [System.IO.File]::ReadAllBytes($path)
+    $head = [System.Text.Encoding]::ASCII.GetBytes("blob $($body.Length)`0")
+    $sha1 = [System.Security.Cryptography.SHA1]::Create()
+    [void]$sha1.TransformBlock($head, 0, $head.Length, $null, 0)
+    [void]$sha1.TransformFinalBlock($body, 0, $body.Length)
+    return [System.BitConverter]::ToString($sha1.Hash).Replace('-', '').ToLowerInvariant()
+}
+
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('meowd_upd_' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force $tmp | Out-Null
 
-$changed = @(); $rebuild = $false
-foreach ($f in $files) {
-    $dst = Join-Path $tmp $f
-    try { Invoke-WebRequest "$base/$f" -OutFile $dst -UseBasicParsing }
-    catch { Write-Host "  (건너뜀 $f — 다운로드 실패)" -ForegroundColor DarkGray; continue }
-    $local = Join-Path $here $f
-    $same = (Test-Path $local) -and ((Get-FileHash $dst).Hash -eq (Get-FileHash $local).Hash)
-    if (-not $same) {
-        Copy-Item $dst $local -Force
-        $changed += $f
-        if ($f -like '*.cs' -or $f -eq 'icon.ico') { $rebuild = $true }
-    }
-}
-try { [System.IO.Directory]::Delete($tmp, $true) } catch {}
-
-# MathJax 번들(2MB)은 거의 안 바뀌므로 로컬에 없을 때만 받음 → 수식 렌더 활성화
-$vendorLocal = Join-Path $here 'vendor\tex-svg.js'
-if (-not (Test-Path $vendorLocal)) {
-    New-Item -ItemType Directory -Force (Split-Path $vendorLocal) | Out-Null
+$changed = @()
+try {
     try {
-        Invoke-WebRequest "$base/vendor/tex-svg.js" -OutFile $vendorLocal -UseBasicParsing
-        $changed += 'vendor/tex-svg.js (수식 렌더)'
-    } catch { Write-Host "  (vendor/tex-svg.js 받기 실패 — 수식 렌더 비활성)" -ForegroundColor DarkGray }
+        $commit = Invoke-RestMethod "https://api.github.com/repos/$repo/commits/main" -UseBasicParsing
+        $tree   = Invoke-RestMethod "https://api.github.com/repos/$repo/git/trees/$($commit.commit.tree.sha)?recursive=1" -UseBasicParsing
+        $expected = @{}
+        foreach ($entry in $tree.tree) { $expected[$entry.path] = $entry.sha }
+        if (-not $commit.sha -or -not $expected['update.ps1']) { throw 'GitHub 응답에서 파일 목록을 찾을 수 없습니다.' }
+
+        $files = @($files | Where-Object { $expected[$_] })    # 저장소에서 없어진 파일은 제외
+        foreach ($f in $files) {
+            $dst = Join-Path $tmp $f
+            New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+            Invoke-WebRequest "https://raw.githubusercontent.com/$repo/$($commit.sha)/$f" -OutFile $dst -UseBasicParsing
+            if ((Get-GitBlobHash $dst) -ne $expected[$f]) { throw "$f 의 내용이 저장소의 해시와 다릅니다." }
+        }
+    } catch {
+        throw "업데이트 실패 — 아무 파일도 바꾸지 않았습니다. $($_.Exception.Message)"
+    }
+
+    foreach ($f in $files) {
+        $dst = Join-Path $tmp $f
+        $local = Join-Path $here $f
+        $same = (Test-Path $local) -and ((Get-FileHash $dst).Hash -eq (Get-FileHash $local).Hash)
+        if (-not $same) {
+            New-Item -ItemType Directory -Force (Split-Path $local) | Out-Null
+            Copy-Item $dst $local -Force
+            $changed += $f
+        }
+    }
+} finally {
+    try { [System.IO.Directory]::Delete($tmp, $true) } catch {}
 }
 
-if ($changed.Count -eq 0) {
+# 지난번 빌드가 실패했으면 이번에 바뀐 파일이 없어도 다시 빌드함
+function Test-Stale([string]$exe, [string[]]$sources) {
+    $exe = Join-Path $here $exe
+    if (-not (Test-Path $exe)) { return $true }
+    $built = (Get-Item $exe).LastWriteTimeUtc
+    return [bool]($sources | Where-Object { (Get-Item (Join-Path $here $_)).LastWriteTimeUtc -gt $built })
+}
+$rebuild = (Test-Stale 'md_view.exe' 'launcher.cs','icon.ico') -or (Test-Stale 'md_edit.exe' 'md_edit.cs')
+
+if ($changed.Count -eq 0 -and -not $rebuild) {
     Write-Host "✔ 이미 최신입니다." -ForegroundColor Green
     return
 }
-Write-Host ("↻ 갱신됨: " + ($changed -join ', ')) -ForegroundColor Cyan
+if ($changed.Count) { Write-Host ("↻ 갱신됨: " + ($changed -join ', ')) -ForegroundColor Cyan }
 
 if ($rebuild) {
-    Write-Host "런처/아이콘 변경 감지 → 재빌드"
+    Write-Host "런처/아이콘이 exe 보다 새것 → 재빌드"
     & (Join-Path $here 'build.ps1')
     Add-Type -Namespace Win32 -Name Shell -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("shell32.dll")]

@@ -1,0 +1,140 @@
+"""update.ps1 must never call a failed update "up to date", and must not apply or
+run anything it could not check against the repository's own hashes.
+
+The whole script runs under PowerShell with the two download cmdlets replaced by
+functions that serve a folder; nothing goes over the network.
+"""
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from winlib import PWSH, ROOT, run_pwsh
+
+HARNESS = r"""
+Add-Type -Namespace Win32 -Name Shell -MemberDefinition 'public static void SHChangeNotify(int a, int b, System.IntPtr c, System.IntPtr d) {}'
+function Add-Type {}
+function Start-Process {}
+function Invoke-RestMethod($Uri, [switch]$UseBasicParsing) {
+    if ($env:OFFLINE) { throw 'no network' }
+    if ($Uri -like '*/commits/main') { return '{"sha":"c0ffee","commit":{"tree":{"sha":"7ree"}}}' | ConvertFrom-Json }
+    if ($Uri -like '*/git/trees/7ree`?*') { return Get-Content "$PSScriptRoot/tree.json" -Raw | ConvertFrom-Json }
+    throw "unexpected $Uri"
+}
+function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
+    if ($env:OFFLINE) { throw 'no network' }
+    if ($Uri -notmatch '/MeowD_reader/(?:c0ffee|main)/(.+)$') { throw "unexpected $Uri" }
+    if ($Matches[1] -eq $env:FAILS) { throw "404 $Uri" }
+    Copy-Item "$PSScriptRoot/remote/$($Matches[1])" $OutFile
+}
+& "$PSScriptRoot/app/update.ps1"
+"""
+BUILD = """
+if ($env:BUILD_FAILS) { throw 'compile error' }
+'BUILD RAN'
+Set-Content "$PSScriptRoot/md_view.exe" x; Set-Content "$PSScriptRoot/md_edit.exe" x
+"""
+NAMES = ("md_view.py", "launcher.cs", "md_edit.cs", "build.ps1", "register.ps1",
+         "unregister.ps1", "update.ps1", "editor.txt", "icon.ico", "vendor/tex-svg.js")
+
+
+@unittest.skipUnless(PWSH, "pwsh not found")
+class Update(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.app = self.dir / "app"
+        for folder in ("app", "remote"):
+            (self.dir / folder / "vendor").mkdir(parents=True)
+            for name in NAMES:
+                self.put(f"{folder}/{name}", "old " + name)
+            self.put(f"{folder}/update.ps1", (ROOT / "update.ps1").read_text(encoding="utf-8"))
+            self.put(f"{folder}/build.ps1", BUILD)
+        for path in self.app.iterdir():     # sources from before the last build
+            os.utime(path, (1, 1))
+        for exe in ("md_view.exe", "md_edit.exe"):
+            self.put(f"app/{exe}", "built")
+        self.put("harness.ps1", HARNESS)
+        self.publish()
+
+    def put(self, name, text):
+        (self.dir / name).write_text(text, encoding="utf-8", newline="")
+
+    def publish(self):
+        """List the current remote files the way GitHub's tree API does."""
+        tree = []
+        for name in NAMES:
+            data = (self.dir / "remote" / name).read_bytes()
+            sha = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+            tree.append({"path": name, "type": "blob", "sha": sha})
+        self.put("tree.json", json.dumps({"tree": tree}))
+
+    def update(self, **env):
+        result = run_pwsh(self.dir / "harness.ps1", self.dir, env)
+        return result.returncode, result.stdout + result.stderr
+
+    def snapshot(self):
+        return {p: p.read_bytes() for p in self.app.rglob("*") if p.is_file()}
+
+    def assert_refused(self, **env):
+        before = self.snapshot()
+        code, out = self.update(**env)
+        self.assertEqual(code, 1, out)
+        self.assertIn("업데이트 실패", out)
+        for word in ("최신입니다", "완료", "BUILD RAN"):
+            self.assertNotIn(word, out)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_up_to_date(self):
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertIn("이미 최신입니다", out)
+        self.assertNotIn("BUILD RAN", out)
+
+    def test_offline_is_a_failure(self):
+        self.assert_refused(OFFLINE="1")
+
+    def test_one_failed_download_changes_nothing(self):
+        self.put("remote/md_view.py", "new engine")
+        self.publish()
+        self.assert_refused(FAILS="icon.ico")
+
+    def test_content_that_does_not_match_the_repository_is_not_run(self):
+        self.put("remote/launcher.cs", "new launcher")
+        self.publish()
+        self.put("remote/build.ps1", "'BUILD RAN'  # altered on the way")
+        self.assert_refused()
+
+    def test_engine_change_needs_no_build(self):
+        self.put("remote/md_view.py", "new engine")
+        self.publish()
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertIn("갱신됨: md_view.py", out)
+        self.assertNotIn("BUILD RAN", out)
+        self.assertEqual((self.app / "md_view.py").read_text(), "new engine")
+
+    def test_failed_build_is_retried_not_reported_as_up_to_date(self):
+        self.put("remote/launcher.cs", "new launcher")
+        self.publish()
+        code, out = self.update(BUILD_FAILS="1")
+        self.assertEqual(code, 1, out)
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertIn("BUILD RAN", out)
+        self.assertNotIn("최신입니다", out)
+        self.assertIn("이미 최신입니다", self.update()[1])
+
+    def test_fetches_missing_math_bundle(self):
+        (self.app / "vendor" / "tex-svg.js").unlink()
+        (self.app / "vendor").rmdir()
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.app / "vendor" / "tex-svg.js").read_text(), "old vendor/tex-svg.js")
+
+
+if __name__ == "__main__":
+    unittest.main()
