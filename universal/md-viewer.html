@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-tirV0N1iAWjoEzxmvvJh6kuH6yIQPWBgX4Mlohfu3Zs=' https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-FWvSiwyzF+5BVYlbEfgSFHLJTm1h7B0s3WU4v+A3r1g=' https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/; style-src 'unsafe-inline'; img-src data: file: http: https:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MeowD reader</title>
 <style>
@@ -318,9 +318,11 @@ function protectMath(text){
     stash.math.push([stash.resolve(whole,true),open+finalizeMath(tex)+close]);
     return stash.token('M',stash.math.length-1);};
   masked=masked.replace(/\$\$([\s\S]+?)\$\$/g,(whole,inner)=>take(whole,inner,'\\[','\\]'));
-  // Inline math has no space just inside the dollars and no digit right after
-  // the closing one, as in Pandoc: "$x_1$" is math, "$3 for a_b and $4" is not.
-  masked=masked.replace(/\$(?!\s)([^$\n]*?[^\s$])\$(?!\d)/g,(whole,inner)=>take(whole,inner,'\\(','\\)'));
+  // Inline math has no space just inside the dollars, or one inside both (the
+  // "$ \sigma^2 $" that document converters write), and no digit right after
+  // the closing one: "$x_1$" is math, "$3 for a_b and $4" is not. A space
+  // inside one dollar only is the mark of such an amount.
+  masked=masked.replace(/\$((?!\s)[^$\n]*?[^\s$]|(?=\s)[^$\n]*?[^\S\n])\$(?!\d)/g,(whole,inner)=>take(whole,inner,'\\(','\\)'));
   // Code goes back before Markdown runs. A token that still ends up in code
   // (an indented block, raw <pre>) or in an attribute is put right by sanitize().
   return {text:stash.resolve(masked,true,true),stash:stash};

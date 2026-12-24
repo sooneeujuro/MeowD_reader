@@ -419,7 +419,7 @@ async function shape(browser) {
 // Math is typeset in running text and left as typed in code, addresses and attributes.
 async function math(browser, tmp) {
   const { ctx, page, seen } = await open(browser, { online: true });
-  await load(page, path.join(FIXTURES, 'math.md'), 5);
+  await load(page, path.join(FIXTURES, 'math.md'), 6);
   const read = () => page.evaluate(() => {
     const body = document.querySelector('main');
     const link = body.querySelector('a[href^="http"]'), span = body.querySelector('span[title]');
@@ -433,7 +433,17 @@ async function math(browser, tmp) {
     };
   });
   let r = await read();
-  check('formulas in text and in a heading are typeset', r.formulas === 5, r.formulas);
+  check('formulas in text and in a heading are typeset', r.formulas === 6, r.formulas);
+  check('a formula with a space inside both dollars is typeset, one with a space inside one is not',
+    r.text.includes('띄어 쓴 수식') && !r.text.includes('$ F') && r.text.includes('한쪽만 띄어 쓴 $a_b $ 는 수식이 아니다.'), r.text.slice(0, 300));
+  // which dollars are a pair: no space just inside them or one inside both, and no
+  // digit behind the closing one; a pair that does not look like math is still a pair
+  const pairs = await page.evaluate(() => ['효과 $ \\alpha_{i} * F_{ST} $ 는 $ \\sigma^2 $ 이고 $x_1$ 이다.',
+    'a space on one side $a_b $ or $ c_d$, a digit behind $e_f$5 or $ g_h $5', 'from $5 to $x_1$ at most',
+    'The $ p $-value ($ q _ { 1 } $) and $ n $ samples of size_class $ K $.', 'tabs count too: $\t\\mu_1\t$']
+    .map(text => protectMath(text).stash.math.map(m => m[1]).join(' ')));
+  check('dollars pair up with a space inside both or inside neither',
+    pairs.join('|') === '\\(\\alpha_{i} * F_{ST}\\) \\(\\sigma^2\\) \\(x_1\\)||\\(x_1\\)|\\(q _ { 1 }\\)|\\(\\mu_1\\)', pairs);
   check('dollars in code stay as typed',
     r.code.join('|') === '$c_d$|$e_f$ ` 백틱|$g_h$|```\n$i_j$\n```|indented $m_n$ code\ncost=\\$5|$o_p$', r.code);
   check('dollars in an address and in an attribute stay as typed',
@@ -537,7 +547,7 @@ async function network(browser, tmp) {
   await load(page, mathFile);
   await gaveUp(page);
   let s = await state(page);
-  check('without MathJax the formulas stay readable as TeX', s.formulas === 0 && s.tex === 5
+  check('without MathJax the formulas stay readable as TeX', s.formulas === 0 && s.tex === 6
     && await page.evaluate(() => document.querySelector('main').innerText.includes('\\(a_1 < b_2 > c_3\\)')), s);
   check('a note says that the formulas could not be typeset', s.note.includes('인터넷'), s);
   await page.click('#mdv-theme-btn');
@@ -549,20 +559,20 @@ async function network(browser, tmp) {
   check('the note goes away with a document that has no formula', s.note === '' && seen.requests.length === 1, [s, seen.requests]);
   // the network is back: the next document with a formula asks again
   net.mathjax = 'vendor';
-  await load(page, mathFile, 5);
+  await load(page, mathFile, 6);
   s = await state(page);
-  check('MathJax is asked for again with the next document', s.formulas === 5 && s.note === '' && seen.requests.length === 2, [s, seen.requests]);
+  check('MathJax is asked for again with the next document', s.formulas === 6 && s.note === '' && seen.requests.length === 2, [s, seen.requests]);
   await ctx.close();
 
   // a slow network: readable at once, typeset when MathJax has come
   ({ ctx, page, seen } = await open(browser, { net: { mathjax: 'vendor', delay: 3000 } }));
   await load(page, mathFile);
   const early = await state(page);
-  await page.waitForFunction(() => document.querySelectorAll('main mjx-container').length >= 5, null, { timeout: 20000 }).catch(() => {});
+  await page.waitForFunction(() => document.querySelectorAll('main mjx-container').length >= 6, null, { timeout: 20000 }).catch(() => {});
   await page.waitForTimeout(300);
   const late = await state(page);
   check('while MathJax is on its way the formulas are readable and a note says so',
-    early.formulas === 0 && early.tex === 5 && early.note !== '' && late.formulas === 5 && late.note === '', [early, late]);
+    early.formulas === 0 && early.tex === 6 && early.note !== '' && late.formulas === 6 && late.note === '', [early, late]);
   await ctx.close();
 
   // the address answers with something else than the pinned file
@@ -572,7 +582,7 @@ async function network(browser, tmp) {
   s = await state(page);
   const ran = await page.evaluate(() => [typeof window.__changed, typeof (window.MathJax || {}).version]);
   check('a file that is not the pinned MathJax is not run', ran[0] === 'undefined' && ran[1] === 'undefined'
-    && s.formulas === 0 && s.tex === 5 && s.note.includes('못해') && seen.requests.length === 1, [ran, s, seen.requests]);
+    && s.formulas === 0 && s.tex === 6 && s.note.includes('못해') && seen.requests.length === 1, [ran, s, seen.requests]);
   await ctx.close();
 
   // MathJax is there, the files it fetches for single commands are not
