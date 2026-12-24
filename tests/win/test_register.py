@@ -27,13 +27,14 @@ function Remove-Item {
     "REMOVED $Path"
     if ('@LOCKED@' -and $Path -like '*UserChoice') { Write-Error 'access denied' }
 }
+@STRICT@
 & "$PSScriptRoot/register.ps1"
 """
 
 
 @unittest.skipUnless(PWSH, "pwsh not found")
 class Register(unittest.TestCase):
-    def register(self, progid: str, locked: str = "") -> str:
+    def register(self, progid: str, locked: str = "", strict: str = "") -> str:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             shutil.copy(ROOT / "register.ps1", folder)
@@ -41,7 +42,8 @@ class Register(unittest.TestCase):
                 (folder / exe).touch()
             harness = folder / "harness.ps1"
             harness.write_text(
-                HARNESS.replace("@PROGID@", progid).replace("@LOCKED@", locked),
+                HARNESS.replace("@PROGID@", progid).replace("@LOCKED@", locked)
+                .replace("@STRICT@", strict),
                 encoding="utf-8")
             result = run_pwsh(harness, folder)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -53,6 +55,9 @@ class Register(unittest.TestCase):
         for progid in ("VSCode.md", r"Applications\md_view.exe", "MarkdownViewer.md", ""):
             with self.subTest(progid=progid):
                 self.assertNotIn("UserChoice", self.register(progid))
+
+    def test_no_default_under_the_callers_strict_mode(self):
+        self.assertNotIn("UserChoice", self.register("", strict="Set-StrictMode -Version Latest"))
 
     def test_clears_the_broken_script_default(self):
         out = self.register(r"Applications\md_view.py")
