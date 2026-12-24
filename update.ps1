@@ -3,7 +3,7 @@
   - 엔진(md_view.py) 등 변경분만 받아 덮어씀 (바이트 비교, 변경 없으면 건드리지 않음).
   - main 의 최신 커밋 하나를 정해 전부 그 커밋에서 받고, GitHub 이 알려준 git 해시와 대조함.
     하나라도 못 받거나 해시가 다르면 아무 파일도 바꾸지 않고 오류로 끝남.
-  - 런처(.cs)나 아이콘이 exe 보다 새것일 때만 자동 재빌드 + 아이콘 캐시 새로고침.
+  - 런처(.cs)나 아이콘이 바뀌었거나 exe 가 없거나 더 오래됐을 때만 자동 재빌드 + 아이콘 캐시 새로고침.
   - 파일 연결(register)은 건드리지 않음 → 사용자가 지정한 기본 연결 유지.
 #>
 
@@ -61,14 +61,18 @@ try {
     try { [System.IO.Directory]::Delete($tmp, $true) } catch {}
 }
 
+# 바뀐 파일이 있으면 exe 의 시각과 상관없이 빌드하고,
 # 지난번 빌드가 실패했으면 이번에 바뀐 파일이 없어도 다시 빌드함
 function Test-Stale([string]$exe, [string[]]$sources) {
     $exe = Join-Path $here $exe
     if (-not (Test-Path $exe)) { return $true }
     $built = (Get-Item $exe).LastWriteTimeUtc
-    return [bool]($sources | Where-Object { (Get-Item (Join-Path $here $_)).LastWriteTimeUtc -gt $built })
+    return [bool]($sources | ForEach-Object { Join-Path $here $_ } | Where-Object {
+        (Test-Path $_) -and (Get-Item $_).LastWriteTimeUtc -gt $built })
 }
-$rebuild = (Test-Stale 'md_view.exe' 'launcher.cs','icon.ico') -or (Test-Stale 'md_edit.exe' 'md_edit.cs')
+$rebuild = [bool]($changed | Where-Object { $_ -in 'launcher.cs','md_edit.cs','icon.ico' }) -or
+    (Test-Stale 'md_view.exe' 'launcher.cs','icon.ico') -or
+    (Test-Stale 'md_edit.exe' 'md_edit.cs')
 
 if ($changed.Count -eq 0 -and -not $rebuild) {
     Write-Host "✔ 이미 최신입니다." -ForegroundColor Green
@@ -77,7 +81,7 @@ if ($changed.Count -eq 0 -and -not $rebuild) {
 if ($changed.Count) { Write-Host ("↻ 갱신됨: " + ($changed -join ', ')) -ForegroundColor Cyan }
 
 if ($rebuild) {
-    Write-Host "런처/아이콘이 exe 보다 새것 → 재빌드"
+    Write-Host "런처/아이콘이 바뀌었거나 exe 가 없거나 오래됨 → 재빌드"
     & (Join-Path $here 'build.ps1')
     Add-Type -Namespace Win32 -Name Shell -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("shell32.dll")]

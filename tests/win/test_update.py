@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -57,6 +58,7 @@ class Update(unittest.TestCase):
             os.utime(path, (1, 1))
         for exe in ("md_view.exe", "md_edit.exe"):
             self.put(f"app/{exe}", "built")
+            os.utime(self.app / exe, (1000, 1000))  # older than anything a test writes
         self.put("harness.ps1", HARNESS)
         self.publish()
 
@@ -67,6 +69,8 @@ class Update(unittest.TestCase):
         """List the current remote files the way GitHub's tree API does."""
         tree = []
         for name in NAMES:
+            if not (self.dir / "remote" / name).exists():
+                continue
             data = (self.dir / "remote" / name).read_bytes()
             sha = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
             tree.append({"path": name, "type": "blob", "sha": sha})
@@ -127,6 +131,26 @@ class Update(unittest.TestCase):
         self.assertIn("BUILD RAN", out)
         self.assertNotIn("최신입니다", out)
         self.assertIn("이미 최신입니다", self.update()[1])
+
+    def test_changed_source_is_built_even_if_the_exe_is_dated_ahead(self):
+        ahead = time.time() + 86400
+        for name in ("launcher.cs", "md_edit.cs", "icon.ico"):
+            with self.subTest(name=name):
+                for exe in ("md_view.exe", "md_edit.exe"):
+                    os.utime(self.app / exe, (ahead, ahead))
+                self.put(f"remote/{name}", "new " + name)
+                self.publish()
+                code, out = self.update()
+                self.assertEqual(code, 0, out)
+                self.assertIn("BUILD RAN", out)
+
+    def test_missing_icon_does_not_stop_the_update(self):
+        (self.app / "icon.ico").unlink()
+        (self.dir / "remote" / "icon.ico").unlink()
+        self.publish()
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertIn("이미 최신입니다", out)
 
     def test_fetches_missing_math_bundle(self):
         (self.app / "vendor" / "tex-svg.js").unlink()
