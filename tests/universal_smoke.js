@@ -523,6 +523,11 @@ async function network(browser, tmp) {
       note: note && !note.hidden && note.getBoundingClientRect().height > 0 ? note.textContent : '',
     };
   });
+  // wait until the note says that MathJax did not come ("... 불러오지 못해 ...")
+  const gaveUp = page => page.waitForFunction(() => {
+    const note = document.getElementById('mdv-mathnote');
+    return note && !note.hidden && note.textContent.includes('못해');
+  }, null, { timeout: 20000 }).catch(() => {});
 
   // no network at all
   const net = { mathjax: 'offline' };
@@ -530,7 +535,7 @@ async function network(browser, tmp) {
   await load(page, plain);
   check('nothing is asked of the network until a document has a formula', seen.requests.length === 0, seen.requests);
   await load(page, mathFile);
-  await page.waitForTimeout(600);
+  await gaveUp(page);
   let s = await state(page);
   check('without MathJax the formulas stay readable as TeX', s.formulas === 0 && s.tex === 5
     && await page.evaluate(() => document.querySelector('main').innerText.includes('\\(a_1 < b_2 > c_3\\)')), s);
@@ -550,7 +555,7 @@ async function network(browser, tmp) {
   await ctx.close();
 
   // a slow network: readable at once, typeset when MathJax has come
-  ({ ctx, page, seen } = await open(browser, { net: { mathjax: 'vendor', delay: 1500 } }));
+  ({ ctx, page, seen } = await open(browser, { net: { mathjax: 'vendor', delay: 3000 } }));
   await load(page, mathFile);
   const early = await state(page);
   await page.waitForFunction(() => document.querySelectorAll('main mjx-container').length >= 5, null, { timeout: 20000 }).catch(() => {});
@@ -563,11 +568,11 @@ async function network(browser, tmp) {
   // the address answers with something else than the pinned file
   ({ ctx, page, seen } = await open(browser, { net: { mathjax: 'changed' } }));
   await load(page, mathFile);
-  await page.waitForTimeout(1500);
+  await gaveUp(page);
   s = await state(page);
   const ran = await page.evaluate(() => [typeof window.__changed, typeof (window.MathJax || {}).version]);
   check('a file that is not the pinned MathJax is not run', ran[0] === 'undefined' && ran[1] === 'undefined'
-    && s.formulas === 0 && s.tex === 5 && s.note !== '', [ran, s]);
+    && s.formulas === 0 && s.tex === 5 && s.note.includes('못해') && seen.requests.length === 1, [ran, s, seen.requests]);
   await ctx.close();
 
   // MathJax is there, the files it fetches for single commands are not
