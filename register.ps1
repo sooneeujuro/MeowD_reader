@@ -1,4 +1,4 @@
-<#
+﻿<#
   Registers md_view.exe as an Explorer "Open with" handler for .md files.
 
   - Per-user only (HKCU); NO admin rights needed; fully reversible (unregister.ps1).

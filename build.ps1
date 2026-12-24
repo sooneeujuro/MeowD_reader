@@ -1,4 +1,4 @@
-<#
+﻿<#
   Compiles the two tiny launchers with the .NET Framework C# compiler:
     launcher.cs -> md_view.exe   (Open-with handler; embeds icon.ico)
     md_edit.cs  -> md_edit.exe   (mdedit: protocol handler -> external editor)

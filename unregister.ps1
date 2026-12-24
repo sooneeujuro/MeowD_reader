@@ -1,4 +1,4 @@
-<#
+﻿<#
   Removes everything register.ps1 added. Per-user (HKCU), no admin needed.
   Does NOT touch UserChoice (that is whatever you last picked in Explorer).
 #>
