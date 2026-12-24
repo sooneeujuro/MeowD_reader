@@ -182,6 +182,20 @@ def test_inequalities_inside_one_formula_are_kept():
     assert r"\(1.38 \times 10^{-6}\)" in body    # and a cross-reference link reduced to its text
 
 
+def test_inequalities_without_spaces_are_not_taken_for_tags():
+    clean = md_view._clean_math_links
+    for tex in ("x_1<y_1, z_2>0", "a_1<b, c>d_2", r"r_i<R,\ T>T_0", "a_1<b>c_2", "x<y z>w_1",
+                r"\begin{cases}a_1 & x<x_0\\ b_1 & x>x_0\end{cases}", "a_1<b\n\\\\ c>d"):
+        assert clean(tex) == tex
+    for tex, cleaned in ((r"p_1 <a href='x'>link</a> q", "p_1 link q"),
+                         ('x<SUB class="n">i</SUB>', "xi"), ("<b>x_1</b>", "x_1"),
+                         ("<a href=#e1>x_1</a>", "x_1"), ('<a id="e1">x_1', "x_1"),
+                         ("x_1<br>+y<br/>", "x_1+y"), ("x_1</span>", "x_1")):
+        assert clean(tex) == cleaned
+    _, body, _ = render("$x_1<y_1, z_2>0$\n\n$$a_1<b, c>d$$\n")
+    assert r"\(x_1&lt;y_1, z_2&gt;0\)" in body and r"\[a_1&lt;b, c&gt;d\]" in body
+
+
 def test_protect_math_loses_and_invents_nothing():
     text = "a $x_1$ b `$c_d$` e \\$5\n\n$$y^2$$\n"
     masked, stash = md_view._protect_math(text)

@@ -528,7 +528,11 @@ _MJ_INLINE = re.compile(
 # treat a span as math when it actually looks like math (so prose accidentally
 # wrapped in stray ``$`` is left alone instead of italicised).
 _MJ_MDLINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-_MJ_HTMLTAG = re.compile(r"</?[a-zA-Z][^>]*>")  # a tag, not "a < b > c"
+# "x<y, z>0" is an inequality, not a tag: see _clean_math_links.
+_MJ_HTMLTAG = re.compile(
+    r"""<(/?)([a-zA-Z][a-zA-Z0-9:-]*)"""
+    r"""((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*/?>""")
+_MJ_VOID_TAGS = {"br", "hr", "img", "wbr"}
 _MJ_HASH = re.compile(r"(?<!\\)#")
 _MJ_PCT = re.compile(r"(?<!\\)%")
 _TO_LETTERS = str.maketrans("0123456789", "abcdefghij")
@@ -536,7 +540,18 @@ _FROM_LETTERS = str.maketrans("abcdefghij", "0123456789")
 
 
 def _clean_math_links(s: str) -> str:
-    return _MJ_HTMLTAG.sub("", _MJ_MDLINK.sub(r"\1", s))
+    s = _MJ_MDLINK.sub(r"\1", s)
+    closed = {m.group(2).lower() for m in _MJ_HTMLTAG.finditer(s) if m.group(1)}
+
+    def drop_tag(m: "re.Match[str]") -> str:
+        # What looks like an opening tag may be "a<b>c": it takes a closing
+        # tag or a quoted attribute to tell (or a tag that has no end).
+        name = m.group(2).lower()
+        is_tag = (m.group(1) or name in closed or name in _MJ_VOID_TAGS
+                  or '"' in m.group(3) or "'" in m.group(3))
+        return "" if is_tag else m.group(0)
+
+    return _MJ_HTMLTAG.sub(drop_tag, s)
 
 
 def _looks_math(s: str) -> bool:
