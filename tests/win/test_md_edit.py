@@ -69,6 +69,12 @@ class MdEdit(unittest.TestCase):
                 self.assertEqual((result.returncode, log), (1, []))
                 self.assertIn("열지 않았습니다", result.stderr)
 
+    def test_empty_link_is_not_reported_as_a_bad_path(self):
+        # What md_view.py puts on the edit button of its message page.
+        result, log = self.edit("mdedit:", opens=False)
+        self.assertEqual((result.returncode, log), (1, []))
+        self.assertIn("편집할 파일이 없습니다", result.stderr)
+
     def test_rejects_missing_file_double_encoding_and_extra_arguments(self):
         (self.dir / "C:\\a.md").touch()
         for args in (["mdedit:C%3A%5Cmissing.md"], ["mdedit:C%253A%255Ca.md"],

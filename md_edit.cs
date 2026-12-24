@@ -85,7 +85,8 @@ internal static class MdEdit
 
     // Accepts exactly one argument, mdedit:<percent-encoded path>, naming an
     // existing Markdown file as <drive>:\... . The file system is only touched
-    // once the text has passed, so a network path is never contacted.
+    // once the text has passed, so a UNC path is never contacted.
+    // (A mapped network drive looks like any other drive letter and is accepted.)
     private static bool TryGetPath(string[] args, out string path, out string error)
     {
         path = null;
@@ -99,6 +100,11 @@ internal static class MdEdit
         string p = Uri.UnescapeDataString(args[0].Substring(Scheme.Length).TrimStart('/'));
         p = p.Replace('/', '\\');
 
+        if (p.Length == 0)      // the edit button of the viewer's message page
+        {
+            error = "이 화면에는 편집할 파일이 없습니다.";
+            return false;
+        }
         if (!Regex.IsMatch(p, @"\A[A-Za-z]:\\"))
         {
             error = "드라이브 문자로 시작하는 절대 경로만 열 수 있습니다 (네트워크 경로 불가).";
