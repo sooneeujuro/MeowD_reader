@@ -26,6 +26,9 @@ vocab.json.*.tmp
 ko_cache/
 *key*.txt
 
+# the editor chosen on this PC, a copy of editor.example.txt
+editor.txt
+
 # OS
 .DS_Store
 Thumbs.db

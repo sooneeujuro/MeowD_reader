@@ -19,6 +19,7 @@ def test_the_readme_names_what_the_universal_viewer_fetches():
 
 def test_the_file_list_names_files_that_exist():
     listing = README.split("## 📁 구성")[1].split("```")[1]
-    for name in ("md_view.py", "update.ps1", "universal/md-viewer.html", "vendor/tex-svg.js", "tests/"):
+    for name in ("md_view.py", "update.ps1", "editor.example.txt", "universal/md-viewer.html",
+                 "vendor/tex-svg.js", "tests/"):
         assert name in listing, name
         assert (ROOT / name).exists(), name

@@ -40,7 +40,7 @@ if ($env:BUILD_FAILS) { throw 'compile error' }
 Set-Content "$PSScriptRoot/md_view.exe" x; Set-Content "$PSScriptRoot/md_edit.exe" x
 """
 NAMES = ("md_view.py", "launcher.cs", "md_edit.cs", "build.ps1", "register.ps1",
-         "unregister.ps1", "update.ps1", "editor.txt", "icon.ico", "vendor/tex-svg.js",
+         "unregister.ps1", "update.ps1", "editor.example.txt", "icon.ico", "vendor/tex-svg.js",
          "vendor/LICENSE-MathJax.txt", "vendor/README.md")
 
 
@@ -142,7 +142,7 @@ class Update(unittest.TestCase):
     def test_downloads_everything_from_the_resolved_commit(self):
         self.update()
         urls = (self.dir / "requested").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(urls), len(NAMES) - 2)     # not the math bundle and the editor setting: both are there
+        self.assertEqual(len(urls), len(NAMES) - 1)     # the math bundle is there already
         for url in urls:
             self.assertIn("/c0ffee/", url)
 
@@ -179,16 +179,13 @@ class Update(unittest.TestCase):
 
     def test_the_chosen_editor_is_kept(self):
         self.put("app/editor.txt", "mine.exe")
-        self.put("remote/editor.txt", "new comments")
-        self.put("remote/md_view.py", "new engine")
+        self.put("remote/editor.example.txt", "new comments")
         self.publish()
         code, out = self.update()
         self.assertEqual(code, 0, out)
-        self.assertIn("갱신됨: md_view.py", out)
+        self.assertIn("갱신됨: editor.example.txt", out)
         self.assertEqual((self.app / "editor.txt").read_text(), "mine.exe")
-        (self.app / "editor.txt").unlink()
-        self.update()
-        self.assertEqual((self.app / "editor.txt").read_text(), "new comments")
+        self.assertEqual((self.app / "editor.example.txt").read_text(), "new comments")
 
     def test_fetches_missing_math_bundle(self):
         shutil.rmtree(self.app / "vendor")

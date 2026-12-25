@@ -5,15 +5,16 @@
     하나라도 못 받거나 해시가 다르면 아무 파일도 바꾸지 않고 오류로 끝남.
   - 런처(.cs)나 아이콘이 바뀌었거나 exe 가 없거나 더 오래됐을 때만 자동 재빌드 + 아이콘 캐시 새로고침.
   - 파일 연결(register)은 건드리지 않음 → 사용자가 지정한 기본 연결 유지.
+  - editor.txt 도 건드리지 않음 → 사용자가 고른 편집기 유지. 저장소에는 견본 editor.example.txt 만 둠
+    (저장소에 editor.txt 가 있으면 예전 update.ps1 이 사용자의 것을 그것으로 덮어씀).
 #>
 
 $ErrorActionPreference = 'Stop'
 $repo  = 'sooneeujuro/MeowD_reader'
 $here  = $PSScriptRoot
-$files = @('md_view.py','launcher.cs','md_edit.cs','build.ps1','register.ps1','unregister.ps1','update.ps1','icon.ico',
+$files = @('md_view.py','launcher.cs','md_edit.cs','build.ps1','register.ps1','unregister.ps1','update.ps1','editor.example.txt','icon.ico',
            'vendor/LICENSE-MathJax.txt','vendor/README.md')
 $bundle = 'vendor/tex-svg.js'    # MathJax 번들(2MB): 없거나 저장소의 것과 다를 때만 받음
-$editor = 'editor.txt'           # 사용자가 고른 편집기: 없을 때만 받음
 
 # git 이 파일 내용에 매기는 해시: SHA-1("blob <길이>\0" + 내용)
 function Get-GitBlobHash([string]$path) {
@@ -39,7 +40,6 @@ try {
 
         $localBundle = Join-Path $here $bundle
         if (-not (Test-Path $localBundle) -or (Get-GitBlobHash $localBundle) -ne $expected[$bundle]) { $files += $bundle }
-        if (-not (Test-Path (Join-Path $here $editor))) { $files += $editor }
         $files = @($files | Where-Object { $expected[$_] })    # 저장소에서 없어진 파일은 제외
         foreach ($f in $files) {
             $dst = Join-Path $tmp $f
