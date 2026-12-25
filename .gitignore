@@ -22,6 +22,7 @@ _probe.*
 # reading notes, translation caches and API keys kept next to the viewer:
 # they hold text of the documents read, or secrets — never commit
 vocab.json
+vocab.json.*.tmp
 ko_cache/
 *key*.txt
 

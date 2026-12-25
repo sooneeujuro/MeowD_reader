@@ -22,7 +22,8 @@ def ignored(name):
 
 
 @pytest.mark.parametrize("name", [
-    "vocab.json", "ko_cache/note.ko.json", "service_key.txt", ".pytest_cache/README.md",
+    "vocab.json", "vocab.json.x1y2z3.tmp", "ko_cache/note.ko.json", "service_key.txt",
+    ".pytest_cache/README.md",
     "universal/vocab.json", "universal/ko_cache/note.ko.json"])
 def test_local_data_is_ignored(name):
     assert ignored(name)
