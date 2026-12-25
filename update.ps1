@@ -10,9 +10,10 @@
 $ErrorActionPreference = 'Stop'
 $repo  = 'sooneeujuro/MeowD_reader'
 $here  = $PSScriptRoot
-$files = @('md_view.py','launcher.cs','md_edit.cs','build.ps1','register.ps1','unregister.ps1','update.ps1','editor.txt','icon.ico',
+$files = @('md_view.py','launcher.cs','md_edit.cs','build.ps1','register.ps1','unregister.ps1','update.ps1','icon.ico',
            'vendor/LICENSE-MathJax.txt','vendor/README.md')
 $bundle = 'vendor/tex-svg.js'    # MathJax 번들(2MB): 없거나 저장소의 것과 다를 때만 받음
+$editor = 'editor.txt'           # 사용자가 고른 편집기: 없을 때만 받음
 
 # git 이 파일 내용에 매기는 해시: SHA-1("blob <길이>\0" + 내용)
 function Get-GitBlobHash([string]$path) {
@@ -38,6 +39,7 @@ try {
 
         $localBundle = Join-Path $here $bundle
         if (-not (Test-Path $localBundle) -or (Get-GitBlobHash $localBundle) -ne $expected[$bundle]) { $files += $bundle }
+        if (-not (Test-Path (Join-Path $here $editor))) { $files += $editor }
         $files = @($files | Where-Object { $expected[$_] })    # 저장소에서 없어진 파일은 제외
         foreach ($f in $files) {
             $dst = Join-Path $tmp $f
