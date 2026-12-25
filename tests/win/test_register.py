@@ -1,5 +1,6 @@
 """register.ps1 may only clear the .md default that points at the bare md_view.py
-script; a default the user picked in Explorer must survive.
+script; a default the user picked in Explorer must survive, and so must the other
+programs that .md files can be opened with.
 
 The whole script runs under PowerShell with the registry cmdlets replaced by
 functions, so this checks which keys it would touch, not the registry itself.
@@ -14,7 +15,11 @@ from winlib import PWSH, ROOT, run_pwsh
 HARNESS = r"""
 Add-Type -Namespace Win32 -Name Shell -MemberDefinition 'public static void SHChangeNotify(int a, int b, System.IntPtr c, System.IntPtr d) {}'
 function Add-Type {}
-function New-Item {}
+function New-Item($Path, [switch]$Force) { Write-Host "CREATED $Path" }     # with -Force an existing key is emptied
+function Test-Path($Path) {
+    if ($Path -like 'HKCU:*') { return [bool]'@KEYS@' }
+    Microsoft.PowerShell.Management\Test-Path $Path
+}
 function Set-ItemProperty {}
 function New-ItemProperty {}
 function Get-ItemProperty {
@@ -34,7 +39,7 @@ function Remove-Item {
 
 @unittest.skipUnless(PWSH, "pwsh not found")
 class Register(unittest.TestCase):
-    def register(self, progid: str, locked: str = "", strict: str = "") -> str:
+    def register(self, progid: str, locked: str = "", strict: str = "", keys: str = "") -> str:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             shutil.copy(ROOT / "register.ps1", folder)
@@ -43,7 +48,7 @@ class Register(unittest.TestCase):
             harness = folder / "harness.ps1"
             harness.write_text(
                 HARNESS.replace("@PROGID@", progid).replace("@LOCKED@", locked)
-                .replace("@STRICT@", strict),
+                .replace("@STRICT@", strict).replace("@KEYS@", keys),
                 encoding="utf-8")
             result = run_pwsh(harness, folder)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -58,6 +63,11 @@ class Register(unittest.TestCase):
 
     def test_no_default_under_the_callers_strict_mode(self):
         self.assertNotIn("UserChoice", self.register("", strict="Set-StrictMode -Version Latest"))
+
+    def test_keeps_the_other_programs_that_open_md(self):
+        key = r"CREATED HKCU:\Software\Classes\.md\OpenWithProgids"
+        self.assertNotIn(key, self.register("", keys="1"))
+        self.assertIn(key, self.register(""))       # the first program for .md
 
     def test_clears_the_broken_script_default(self):
         out = self.register(r"Applications\md_view.py")

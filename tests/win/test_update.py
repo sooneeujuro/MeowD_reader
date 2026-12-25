@@ -142,7 +142,7 @@ class Update(unittest.TestCase):
     def test_downloads_everything_from_the_resolved_commit(self):
         self.update()
         urls = (self.dir / "requested").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(urls), len(NAMES) - 1)     # the math bundle is there already
+        self.assertEqual(len(urls), len(NAMES) - 2)     # not the math bundle and the editor setting: both are there
         for url in urls:
             self.assertIn("/c0ffee/", url)
 
@@ -176,6 +176,19 @@ class Update(unittest.TestCase):
         code, out = self.update()
         self.assertEqual(code, 0, out)
         self.assertIn("이미 최신입니다", out)
+
+    def test_the_chosen_editor_is_kept(self):
+        self.put("app/editor.txt", "mine.exe")
+        self.put("remote/editor.txt", "new comments")
+        self.put("remote/md_view.py", "new engine")
+        self.publish()
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertIn("갱신됨: md_view.py", out)
+        self.assertEqual((self.app / "editor.txt").read_text(), "mine.exe")
+        (self.app / "editor.txt").unlink()
+        self.update()
+        self.assertEqual((self.app / "editor.txt").read_text(), "new comments")
 
     def test_fetches_missing_math_bundle(self):
         shutil.rmtree(self.app / "vendor")
