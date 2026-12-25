@@ -9,6 +9,9 @@ import random
 import re
 import time
 from pathlib import Path
+from urllib.parse import unquote
+
+import pytest
 
 import md_view
 
@@ -182,6 +185,20 @@ def test_inequalities_inside_one_formula_are_kept():
     assert r"\(1.38 \times 10^{-6}\)" in body    # and a cross-reference link reduced to its text
 
 
+def test_inequalities_without_spaces_are_not_taken_for_tags():
+    clean = md_view._clean_math_links
+    for tex in ("x_1<y_1, z_2>0", "a_1<b, c>d_2", r"r_i<R,\ T>T_0", "a_1<b>c_2", "x<y z>w_1",
+                r"\begin{cases}a_1 & x<x_0\\ b_1 & x>x_0\end{cases}", "a_1<b\n\\\\ c>d"):
+        assert clean(tex) == tex
+    for tex, cleaned in ((r"p_1 <a href='x'>link</a> q", "p_1 link q"),
+                         ('x<SUB class="n">i</SUB>', "xi"), ("<b>x_1</b>", "x_1"),
+                         ("<a href=#e1>x_1</a>", "x_1"), ('<a id="e1">x_1', "x_1"),
+                         ("x_1<br>+y<br/>", "x_1+y"), ("x_1</span>", "x_1")):
+        assert clean(tex) == cleaned
+    _, body, _ = render("$x_1<y_1, z_2>0$\n\n$$a_1<b, c>d$$\n")
+    assert r"\(x_1&lt;y_1, z_2&gt;0\)" in body and r"\[a_1&lt;b, c&gt;d\]" in body
+
+
 def test_protect_math_loses_and_invents_nothing():
     text = "a $x_1$ b `$c_d$` e \\$5\n\n$$y^2$$\n"
     masked, stash = md_view._protect_math(text)
@@ -220,6 +237,41 @@ def test_no_stand_in_for_math_is_left_in_a_page():
     assert not re.search(r"[A-Z]{16}[CDM][a-j]*Z", page)
     assert "MJSTASHM0END 는 그대로 둔다" in body
     assert body.count("\\(") == 5 and body.count("\\[") == 1 and toc.count("\\(") == 1
+
+
+# --- the edit button ----------------------------------------------------------------
+
+def edit_button(page):
+    return re.search(r'<button[^>]*id="mdv-edit-btn"[^>]*>', page).group(0)
+
+
+def test_the_edit_link_names_the_file_by_the_path_it_was_opened_with(tmp_path, monkeypatch):
+    # A link stands in for a mapped drive letter: resolving either of them
+    # gives another path, and the one behind a drive letter is refused.
+    (tmp_path / "share").mkdir()
+    (tmp_path / "share" / "메모 1.md").write_text("x", encoding="utf-8")
+    drive = tmp_path / "drive"
+    try:
+        drive.symlink_to(tmp_path / "share", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no symbolic links on this system")
+    href = md_view._edit_href(drive / "메모 1.md")
+    assert unquote(href) == f"mdedit:{drive / '메모 1.md'}"
+    monkeypatch.chdir(tmp_path)
+    assert unquote(md_view._edit_href(Path("a.md"))) == f"mdedit:{Path.cwd() / 'a.md'}"
+
+
+def test_the_edit_button_is_off_for_files_the_handler_refuses(tmp_path):
+    for name in ("a.md", "A.MarkDown", ".md"):
+        href = md_view._edit_href(tmp_path / name)
+        assert href.startswith("mdedit:"), name
+        button = edit_button(md_view.render_html("x", name, "", href))
+        assert html.escape(href) in button and "disabled" not in button
+    for name in ("a.txt", "README", "a.md.bak", "a.mdown"):
+        href = md_view._edit_href(tmp_path / name)
+        assert href == "", name
+        button = edit_button(md_view.render_html("x", name, "", href))
+        assert " disabled" in button and ".markdown 파일에서만" in button
 
 
 # --- what a document may bring along ---------------------------------------------
@@ -563,9 +615,83 @@ def test_cleaning_up_follows_no_links_and_survives_a_missing_folder(tmp_path, mo
     os.utime(target, (stale, stale))
     try:
         (out / "0123456789ab.html").symlink_to(target)
-    except (OSError, NotImplementedError):        # no symlinks on this system
-        return
+    except (OSError, NotImplementedError):
+        pytest.skip("no symbolic links on this system")
     md_view._remove_old_pages()
     assert target.read_text(encoding="utf-8") == "someone else's file"
     assert (out / "0123456789ab.html").is_symlink()
 
+
+def test_the_folder_of_rendered_pages_is_private(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("Windows has a temp folder per user")
+    monkeypatch.setattr(md_view.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(md_view.webbrowser, "open", lambda *a, **k: True)
+    src = tmp_path / "a.md"
+    src.write_text("# A\n", encoding="utf-8")
+    out = tmp_path / "md-viewer"
+    for argv in ([str(src)], []):                 # a document, the message page
+        out.mkdir(exist_ok=True)
+        out.chmod(0o755)                          # as earlier versions left it
+        md_view.main(argv)
+        assert out.stat().st_mode & 0o777 == 0o700
+        (page,) = out.iterdir()
+        assert page.stat().st_mode & 0o777 == 0o600
+        page.unlink()
+
+
+def test_a_folder_of_someone_else_is_not_used_for_rendered_pages(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("Windows has a temp folder per user")
+    opened = []
+    monkeypatch.setattr(md_view.webbrowser, "open", opened.append)
+    src = tmp_path / "a.md"
+    src.write_text("# A\n", encoding="utf-8")
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    lstat = Path.lstat
+
+    def lstat_of_their_folder(path):
+        info = lstat(path)
+        if path != tmp_path / "folder" / "md-viewer":
+            return info
+        return os.stat_result([*info[:4], os.getuid() + 1, *info[5:]])
+
+    monkeypatch.setattr(Path, "lstat", lstat_of_their_folder)
+    for kind, take_the_name in (
+            ("folder", lambda path: path.mkdir()),
+            ("link", lambda path: path.symlink_to(theirs, target_is_directory=True)),
+            ("dangling", lambda path: path.symlink_to(tmp_path / "nowhere")),
+            ("file", lambda path: path.write_text("x", encoding="utf-8"))):
+        temp = tmp_path / kind
+        temp.mkdir()
+        monkeypatch.setattr(md_view.tempfile, "tempdir", str(temp))
+        take_the_name(temp / "md-viewer")
+        opened.clear()
+        assert md_view.main([str(src)]) == 0
+        assert md_view.main([]) == 2                  # finds the same folder again
+        (spare,) = [p for p in temp.iterdir() if p.name != "md-viewer"]
+        assert [url.rsplit("/", 2)[1] for url in opened] == [spare.name] * 2, kind
+        assert spare.stat().st_mode & 0o777 == 0o700
+        stale = time.time() - 10 * 86400
+        for page in spare.iterdir():
+            os.utime(page, (stale, stale))
+        md_view._remove_old_pages()
+        assert list(spare.iterdir()) == []
+    assert list((tmp_path / "folder" / "md-viewer").iterdir()) == []
+    assert list(theirs.iterdir()) == []
+
+
+def test_a_link_in_place_of_a_rendered_page_is_not_followed(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("Windows has a temp folder per user")
+    monkeypatch.setattr(md_view.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(md_view.webbrowser, "open", lambda url: None)
+    note = tmp_path / "note.txt"
+    note.write_text("mine", encoding="utf-8")
+    page = tmp_path / "md-viewer" / "_message.html"
+    page.parent.mkdir()
+    page.symlink_to(note)
+    md_view.main([])
+    assert note.read_text(encoding="utf-8") == "mine"
+    assert not page.is_symlink() and "<!DOCTYPE html>" in page.read_text(encoding="utf-8")

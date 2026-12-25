@@ -28,6 +28,7 @@ import html
 import locale
 import os
 import secrets
+import stat
 import string
 import sys
 import tempfile
@@ -59,7 +60,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   <span class="tb-file">{title}</span>
   <span class="tb-spacer"></span>
   <button class="tb-btn" type="button" id="mdv-toc-btn" title="목차 보이기/숨기기">목차</button>
-  <button class="tb-btn" type="button" id="mdv-edit-btn" data-edit="{edit_href}" title="외부 편집기에서 열기">✎ 편집</button>
+  <button class="tb-btn" type="button" id="mdv-edit-btn" data-edit="{edit_href}" {edit_state}>✎ 편집</button>
   <button class="tb-btn" type="button" id="mdv-theme-btn" title="라이트/다크 전환">◑ 테마</button>
 </div>
 <div class="layout">
@@ -106,6 +107,7 @@ body { margin:0; background:var(--bg); color:var(--fg);
 .tb-btn { font-size:13px; color:var(--fg); background:var(--btn-bg); border:1px solid var(--border);
   border-radius:6px; padding:4px 10px; cursor:pointer; text-decoration:none; line-height:1.4; }
 .tb-btn:hover { background:var(--btn-hover); }
+.tb-btn:disabled { opacity:.5; cursor:default; }
 .layout { display:flex; gap:24px; max-width:1140px; margin:0 auto; padding:0 24px; align-items:flex-start; }
 .toc-col { position:sticky; top:53px; flex:0 0 240px; max-height:calc(100vh - 70px);
   overflow:auto; padding:24px 0 40px; font-size:13.5px; }
@@ -528,7 +530,12 @@ _MJ_INLINE = re.compile(
 # treat a span as math when it actually looks like math (so prose accidentally
 # wrapped in stray ``$`` is left alone instead of italicised).
 _MJ_MDLINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-_MJ_HTMLTAG = re.compile(r"</?[a-zA-Z][^>]*>")  # a tag, not "a < b > c"
+# "x<y, z>0" is an inequality, not a tag: see _clean_math_links.
+_MJ_HTMLTAG = re.compile(
+    r"""<(/?)([a-zA-Z][a-zA-Z0-9:-]*)"""
+    r"""((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*/?>""")
+# These have no closing tag to tell them by, so "a<br>c" always loses its middle.
+_MJ_VOID_TAGS = {"br", "hr", "img", "wbr"}
 _MJ_HASH = re.compile(r"(?<!\\)#")
 _MJ_PCT = re.compile(r"(?<!\\)%")
 _TO_LETTERS = str.maketrans("0123456789", "abcdefghij")
@@ -536,7 +543,18 @@ _FROM_LETTERS = str.maketrans("abcdefghij", "0123456789")
 
 
 def _clean_math_links(s: str) -> str:
-    return _MJ_HTMLTAG.sub("", _MJ_MDLINK.sub(r"\1", s))
+    s = _MJ_MDLINK.sub(r"\1", s)
+    closed = {m.group(2).lower() for m in _MJ_HTMLTAG.finditer(s) if m.group(1)}
+
+    def drop_tag(m: "re.Match[str]") -> str:
+        # What looks like an opening tag may be "a<b>c": it takes a closing
+        # tag or a quoted attribute to tell (or a tag that has no end).
+        name = m.group(2).lower()
+        is_tag = (m.group(1) or name in closed or name in _MJ_VOID_TAGS
+                  or '"' in m.group(3) or "'" in m.group(3))
+        return "" if is_tag else m.group(0)
+
+    return _MJ_HTMLTAG.sub(drop_tag, s)
 
 
 def _looks_math(s: str) -> bool:
@@ -752,6 +770,8 @@ def render_html(md_text: str, title: str, base_href: str, edit_href: str) -> str
         css=CSS,
         hl_css=HIGHLIGHT_CSS,
         edit_href=html.escape(edit_href, quote=True),
+        edit_state=('title="외부 편집기에서 열기"' if edit_href else
+                    'title="편집 버튼은 .md / .markdown 파일에서만 동작합니다" disabled'),
         toc=toc_html,
         body=body,
         body_class="" if has_toc else "no-toc",
@@ -761,10 +781,14 @@ def render_html(md_text: str, title: str, base_href: str, edit_href: str) -> str
 
 
 def _edit_href(src: Path) -> str:
-    try:
-        target = str(src.resolve())
-    except OSError:
-        target = str(src)
+    """The ``mdedit:`` link for ``src``, or "" for a file the handler refuses.
+
+    The path is made absolute but not resolved: resolving turns a mapped drive
+    letter into the network path behind it, which the handler does not accept.
+    """
+    target = str(src.absolute())
+    if not target.lower().endswith((".md", ".markdown")):
+        return ""
     return "mdedit:" + quote(target, safe="")
 
 
@@ -804,21 +828,42 @@ def _decode_markdown(data: bytes) -> str:
 
 _KEEP_DAYS = 3  # a rendered page not opened again for this long is removed
 _OWN_PAGE_RE = re.compile(r"(?:[0-9a-f]{12}|_message)\.html")
+_SPARE_DIR = "md-viewer-pages-"  # and random letters: see _page_dir
+
+
+def _is_own_dir(path: Path) -> bool:
+    """Whether ``path`` is a folder of this user and not a link to one."""
+    if os.name != "posix":  # the temp folder is the user's own
+        return path.is_dir()
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+
+
+def _own_page_dirs() -> list[Path]:
+    """The folders with rendered pages of this user, the usual one first."""
+    temp = Path(tempfile.gettempdir())
+    found = [temp / "md-viewer", *sorted(temp.glob(_SPARE_DIR + "*"))]
+    return [path for path in found if _is_own_dir(path)]
 
 
 def _remove_old_pages() -> None:
     """Delete the rendered pages this viewer left in the temp folder long ago.
 
-    Every opened document is written to ``<temp>/md-viewer`` as a complete
-    copy and nothing else ever removes it. Only files with the names this
+    Every opened document is written to the folder of ``_page_dir`` as a
+    complete copy and nothing else ever removes it. Only files with the names this
     script gives its pages are touched, and only when they were last written
     more than ``_KEEP_DAYS`` days ago; opening a document writes its page anew.
     """
     limit = time.time() - _KEEP_DAYS * 86400
-    try:
-        entries = list(os.scandir(Path(tempfile.gettempdir()) / "md-viewer"))
-    except OSError:  # nothing has been rendered yet
-        return
+    entries: list[os.DirEntry[str]] = []
+    for folder in _own_page_dirs():  # none when nothing has been rendered yet
+        try:
+            entries += os.scandir(folder)
+        except OSError:
+            pass
     for entry in entries:
         try:
             if (_OWN_PAGE_RE.fullmatch(entry.name)
@@ -852,25 +897,52 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+def _page_dir() -> Path:
+    """The folder of the rendered pages; on a shared /tmp only its owner may look in.
+
+    That is ``<temp>/md-viewer``, unless another user of the computer has
+    already taken the name: then it is a folder of this user with a random
+    ending, which later starts find again.
+    """
+    try:
+        (Path(tempfile.gettempdir()) / "md-viewer").mkdir(parents=True, exist_ok=True)
+    except FileExistsError:  # a file or a dangling link
+        pass
+    own = _own_page_dirs()
+    out_dir = own[0] if own else Path(tempfile.mkdtemp(prefix=_SPARE_DIR))
+    try:
+        out_dir.chmod(0o700)
+    except OSError:
+        pass
+    return out_dir
+
+
+def _write_page(out: Path, html_text: str) -> None:
+    if os.name == "posix":
+        # A new file each time: not one that others may read, nor a link.
+        out.unlink(missing_ok=True)
+    with open(out, "w", encoding="utf-8",
+              opener=lambda path, flags: os.open(path, flags, 0o600)) as page:
+        page.write(html_text)
+
+
 def _open_html(html_text: str, src: Path) -> None:
-    out_dir = Path(tempfile.gettempdir()) / "md-viewer"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = _page_dir()
     try:
         key = str(src.resolve())
     except OSError:
         key = str(src)
     stem = hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:12]
     out = out_dir / f"{stem}.html"
-    out.write_text(html_text, encoding="utf-8")
+    _write_page(out, html_text)
     webbrowser.open(out.as_uri())
 
 
 def _open_message(title: str, detail: str) -> None:
     fake_md = f"# {title}\n\n```\n{detail}\n```"
-    out_dir = Path(tempfile.gettempdir()) / "md-viewer"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = _page_dir()
     out = out_dir / "_message.html"
-    out.write_text(render_html(fake_md, title, "", "mdedit:"), encoding="utf-8")
+    _write_page(out, render_html(fake_md, title, "", "mdedit:"))
     webbrowser.open(out.as_uri())
 
 

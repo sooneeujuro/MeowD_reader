@@ -7,6 +7,7 @@ functions that serve a folder; nothing goes over the network.
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import time
 import unittest
@@ -39,7 +40,8 @@ if ($env:BUILD_FAILS) { throw 'compile error' }
 Set-Content "$PSScriptRoot/md_view.exe" x; Set-Content "$PSScriptRoot/md_edit.exe" x
 """
 NAMES = ("md_view.py", "launcher.cs", "md_edit.cs", "build.ps1", "register.ps1",
-         "unregister.ps1", "update.ps1", "editor.txt", "icon.ico", "vendor/tex-svg.js")
+         "unregister.ps1", "update.ps1", "editor.txt", "icon.ico", "vendor/tex-svg.js",
+         "vendor/LICENSE-MathJax.txt", "vendor/README.md")
 
 
 @unittest.skipUnless(PWSH, "pwsh not found")
@@ -176,11 +178,25 @@ class Update(unittest.TestCase):
         self.assertIn("이미 최신입니다", out)
 
     def test_fetches_missing_math_bundle(self):
-        (self.app / "vendor" / "tex-svg.js").unlink()
-        (self.app / "vendor").rmdir()
+        shutil.rmtree(self.app / "vendor")
         code, out = self.update()
         self.assertEqual(code, 0, out)
-        self.assertEqual((self.app / "vendor" / "tex-svg.js").read_text(), "old vendor/tex-svg.js")
+        for name in ("tex-svg.js", "LICENSE-MathJax.txt", "README.md"):
+            self.assertEqual((self.app / "vendor" / name).read_text(), "old vendor/" + name)
+
+    def test_replaced_math_bundle_and_its_notice_are_fetched(self):
+        for name in ("tex-svg.js", "LICENSE-MathJax.txt", "README.md"):
+            self.put(f"remote/vendor/{name}", "new " + name)
+        self.publish()
+        code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("BUILD RAN", out)
+        for name in ("tex-svg.js", "LICENSE-MathJax.txt", "README.md"):
+            self.assertIn("vendor/" + name, out)
+            self.assertEqual((self.app / "vendor" / name).read_text(), "new " + name)
+        self.assertIn("이미 최신입니다", self.update()[1])
+        urls = (self.dir / "requested").read_text(encoding="utf-8")
+        self.assertEqual(urls.count("vendor/tex-svg.js"), 1)    # 2 MB, only when it differs
 
 
 if __name__ == "__main__":

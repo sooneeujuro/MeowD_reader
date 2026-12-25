@@ -462,6 +462,13 @@ async function math(browser, tmp) {
     .map(text => protectMath(text).stash.math.map(m => m[1]).join(' ')));
   check('dollars pair up with a space inside both or inside neither',
     pairs.join('|') === '\\(\\alpha_{i} * F_{ST}\\) \\(\\sigma^2\\) \\(x_1\\)||\\(x_1\\)|\\(q _ { 1 }\\)|\\(\\mu_1\\)', pairs);
+  // tags inside math are stripped, inequalities written without spaces are not tags
+  const inequalities = ['x_1<y_1, z_2>0', 'a_1<b, c>d_2', 'a_1<b>c_2', 'x<y z>w_1',
+    '\\begin{cases}a_1 & x<x_0\\\\ b_1 & x>x_0\\end{cases}', 'a_1<b\n\\\\ c>d'];
+  const tagged = ['p_1 <a href=\'x\'>link</a> q', 'x<SUB class="n">i</SUB>', '<a href=#e1>x_1</a>', '<a id="e1">x_1', 'x_1<br>+y<br/>', 'x_1</span>'];
+  const cleaned = await page.evaluate(([a, b]) => [a.map(cleanMathLinks), b.map(cleanMathLinks)], [inequalities, tagged]);
+  check('inequalities without spaces are not taken for tags', cleaned[0].join('|') === inequalities.join('|'), cleaned[0]);
+  check('tags inside math are stripped', cleaned[1].join('|') === 'p_1 link q|xi|x_1|x_1|x_1+y|x_1', cleaned[1]);
   check('dollars in code stay as typed',
     r.code.join('|') === '$c_d$|$e_f$ ` 백틱|$g_h$|```\n$i_j$\n```|indented $m_n$ code\ncost=\\$5|$o_p$', r.code);
   check('dollars in an address and in an attribute stay as typed',
