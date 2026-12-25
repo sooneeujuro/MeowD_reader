@@ -30,5 +30,12 @@ def test_local_data_is_ignored(name):
 
 
 def test_the_files_of_the_project_are_not():
-    for name in ("md_view.py", "editor.txt", "vendor/tex-svg.js", "tests/requirements.txt"):
+    for name in ("md_view.py", "editor.example.txt", "vendor/tex-svg.js", "tests/requirements.txt"):
         assert not ignored(name), name
+
+
+def test_the_chosen_editor_is_not_shipped():
+    """An update.ps1 from before editor.example.txt replaces the user's editor.txt
+    with the one of the repository, if there is one."""
+    assert ignored("editor.txt")
+    assert not subprocess.run(["git", "ls-files", "editor.txt"], cwd=ROOT, capture_output=True).stdout

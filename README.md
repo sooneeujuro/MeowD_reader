@@ -84,7 +84,7 @@ Homebrew Python처럼 라이브러리를 바로 설치할 수 없는 경우에�
 편집 버튼이 `mdedit:<경로>` 링크를 열면 작은 핸들러(Win: `md_edit.exe` / mac: `.app`)가 받아 **외부 편집기**로 그 파일을 엽니다. 뷰어 자체는 끝까지 **읽기 전용**이라 가볍습니다.
 
 - 편집 버튼으로 열리는 것은 실제로 있는 `.md` · `.markdown` 파일뿐입니다. Windows에서는 `C:\…` 처럼 드라이브 문자로 시작하는 경로여야 합니다 (`\\서버\…` 네트워크 경로는 안 됨). 다른 확장자의 파일을 열면 버튼이 꺼져 있습니다.
-- Windows 편집기 변경: [`editor.txt`](editor.txt) 첫 줄(`#` 주석 제외)에 실행파일(`.exe`) 경로. `%LOCALAPPDATA%` 같은 환경변수를 쓸 수 있고, `.bat` · `.cmd` 는 쓸 수 없습니다. 지정한 편집기를 실행하지 못하면 알림을 띄우고 메모장으로 엽니다. 업데이트는 이 파일을 바꾸지 않습니다.
+- Windows 편집기 변경: 설치 폴더의 `editor.txt` 첫 줄(`#` 주석 제외)에 실행파일(`.exe`) 경로. 이 파일이 없으면 메모장으로 엽니다 — 설치 폴더에서 `Copy-Item editor.example.txt editor.txt` 로 [견본](editor.example.txt)을 복사해 고치세요. `%LOCALAPPDATA%` 같은 환경변수를 쓸 수 있고, `.bat` · `.cmd` 는 쓸 수 없습니다. 지정한 편집기를 실행하지 못하면 알림을 띄우고 메모장으로 엽니다. 업데이트는 `editor.txt` 를 바꾸지 않습니다.
 - macOS: 기본 텍스트편집기(`open -t`)
 
 > 💡 설치 직후 편집 버튼이 반응 없으면 **브라우저를 완전히 재시작**하세요 — 브라우저가 새 `mdedit:` 프로토콜을 인식하려면 한 번 재시작이 필요합니다. 누르면 뜨는 "열기?" 창은 **허용**. (그래도 안 열리면 버튼이 파일 경로 안내를 띄워줍니다.)
@@ -98,7 +98,7 @@ Homebrew Python처럼 라이브러리를 바로 설치할 수 없는 경우에�
   파일을 하나라도 받지 못하면 아무것도 바꾸지 않고 오류로 끝나니, 그때는 다시 실행하면 됩니다.
   > ⚠️ **예전에 설치했다면 한 번만**: 옛 `update.ps1` 은 자기 자신을 갱신하지 못합니다. 설치 폴더에서 `Invoke-WebRequest https://raw.githubusercontent.com/sooneeujuro/MeowD_reader/main/update.ps1 -OutFile update.ps1 -UseBasicParsing` 으로 새 파일을 직접 받은 뒤 실행하세요. 그다음부터는 스스로 갱신됩니다.
 - **유니버설 링크(GitHub Pages)**: **할 일 없음** — 항상 최신이 서빙됩니다. 브라우저만 새로고침.
-- **저장소를 직접 clone한 경우**: `git pull`.
+- **저장소를 직접 clone한 경우**: `git pull`. 고쳐 둔 `editor.txt` 때문에 멈추면, 그 파일의 이름을 잠시 바꿔 두고 `git pull` 한 뒤 `editor.txt` 로 되돌리세요 (한 번만).
 
 ## 📁 구성
 
@@ -109,7 +109,7 @@ launcher.cs       Windows Open-with 런처 → md_view.py 실행
 md_edit.cs        Windows mdedit: 프로토콜 핸들러
 build/register/unregister.ps1   Windows 빌드·등록·해제
 update.ps1        Windows 업데이트 (바뀐 파일만 받아 적용)
-editor.txt        편집 버튼이 열 편집기 (Windows)
+editor.example.txt              편집 버튼이 열 편집기를 적는 editor.txt 의 견본 (Windows)
 mac/setup_mac.command           macOS 셋업
 universal/md-viewer.html        설치 없는 1파일 뷰어 (+ marked.min.js)
 vendor/tex-svg.js               MathJax 번들 — 네이티브의 오프라인 수식 렌더

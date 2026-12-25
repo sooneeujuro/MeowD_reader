@@ -118,9 +118,9 @@ class MdEdit(unittest.TestCase):
         return result.stderr, log
 
     def test_editor_txt_example_expands_environment_variables(self):
-        # The %LOCALAPPDATA% example shipped in editor.txt, uncommented.
+        # The %LOCALAPPDATA% example shipped in editor.example.txt, uncommented.
         example = next(line.lstrip("# ") for line in
-                       (ROOT / "editor.txt").read_text(encoding="utf-8").splitlines()
+                       (ROOT / "editor.example.txt").read_text(encoding="utf-8").splitlines()
                        if "%LOCALAPPDATA%\\" in line)
         # mono turns the backslashes of a program name into slashes.
         code = self.dir / example.replace("%LOCALAPPDATA%", "local").replace("\\", "/")
@@ -141,7 +141,10 @@ class MdEdit(unittest.TestCase):
                 self.assertIn("메모장으로 열었습니다", stderr)
 
     def test_default_notepad_is_silent(self):
-        for text in ("# only comments\n", (ROOT / "editor.txt").read_text(encoding="utf-8")):
+        (self.dir / "C:\\a.md").touch()
+        result, log = self.edit("mdedit:C%3A%5Ca.md", opens=True)      # a new installation: no editor.txt
+        self.assertEqual((result.stderr, log), ("", ["notepad.exe|C:\\a.md"]))
+        for text in ("# only comments\n", (ROOT / "editor.example.txt").read_text(encoding="utf-8")):
             stderr, log = self.edit_with(text)
             self.assertEqual((stderr, log), ("", ["notepad.exe|C:\\a.md"]))
 
