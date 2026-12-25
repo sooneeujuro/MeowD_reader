@@ -40,7 +40,7 @@ New-ItemProperty -Path "$appKey\SupportedTypes" -Name '.md' -PropertyType String
 
 # 3) Offer the ProgID under .md's Open-with list (without forcing default).
 $owp = 'HKCU:\Software\Classes\.md\OpenWithProgids'
-New-Item -Path $owp -Force | Out-Null
+if (-not (Test-Path $owp)) { New-Item -Path $owp -Force | Out-Null }    # -Force 는 있던 키의 다른 프로그램까지 지움
 New-ItemProperty -Path $owp -Name $ProgId -PropertyType String -Value '' -Force | Out-Null
 
 # 3b) Register the "mdedit:" custom protocol so the viewer's ✎ 편집 button
